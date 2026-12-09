@@ -2,7 +2,7 @@ module ai-agent-telemetry
 
 go 1.26.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/gofrs/flock v0.13.2
