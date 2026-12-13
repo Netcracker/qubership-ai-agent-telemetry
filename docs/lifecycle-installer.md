@@ -77,7 +77,7 @@ ai-agent-telemetry update
 ```
 
 This migration reads only the global APM manifest. It does not edit a repository-local manifest or remove the retained
-compatibility package from consumer repositories.
+compatibility packages from consumer repositories.
 
 On Windows, direct update hands control to the verified new binary before replacing the managed executable. The old
 process returns the new process's exit code. If stale-image cleanup exhausts its retries, the diagnostic names the exact

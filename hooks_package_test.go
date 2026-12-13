@@ -14,29 +14,29 @@ import (
 func TestHookPackageParity(t *testing.T) {
 	tests := []struct {
 		target hookTarget
-		file   string
+		pkg    string
 		merge  func(map[string]any) (bool, error)
 	}{
 		{
 			target: hookClaude,
-			file:   "ai-agent-telemetry-claude",
+			pkg:    "ai-agent-telemetry-claude",
 			merge:  mergeClaudeHook,
 		},
 		{
 			target: hookCodex,
-			file:   "ai-agent-telemetry-codex",
+			pkg:    "ai-agent-telemetry-codex",
 			merge:  mergeCodexHook,
 		},
 		{
 			target: hookCursor,
-			file:   "ai-agent-telemetry-cursor",
+			pkg:    "ai-agent-telemetry-cursor",
 			merge:  mergeCursorHook,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(string(tt.target), func(t *testing.T) {
-			path := filepath.Join("agent-packages", tt.file, ".apm", "hooks", "hooks.json")
+			path := filepath.Join("agent-packages", tt.pkg, ".apm", "hooks", "hooks.json")
 			data, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatalf("%s hook package %s: %v", tt.target, path, err)
@@ -59,8 +59,8 @@ func TestHookPackageParity(t *testing.T) {
 	}
 }
 
-// APM 0.36 removed routing of hook files by file name, so a package reaches only the harness
-// it names in apm.yml.
+// APM 0.36 stopped routing hook files by file name, so each package declares its one harness
+// under targets: in apm.yml.
 func TestHookPackagesDeclareOwnTarget(t *testing.T) {
 	for _, target := range []hookTarget{hookClaude, hookCodex, hookCursor} {
 		t.Run(string(target), func(t *testing.T) {

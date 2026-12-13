@@ -79,10 +79,15 @@ each hook as `installed`, `missing`, or `invalid`; `selftest` proves collector d
 must be fully restarted after hook changes. The CLI does not modify private harness trust state.
 Users inspect and approve the telemetry command when prompted.
 
-The `agent-packages/ai-agent-telemetry` APM hook package remains as a compatibility surface for existing
-repository-local consumers. Automatic cleanup removes only its global dependency when possible; it does not remove
-the package from project manifests. New setups use the machine-wide hooks installed with the CLI. A parity test keeps
-the package's command strings aligned with the CLI.
+The APM hook packages remain as a compatibility surface for existing repository-local consumers. Automatic cleanup
+removes only the global dependency on the former single package, `agent-packages/ai-agent-telemetry`, when possible; it
+does not edit project manifests. New setups use the machine-wide hooks installed with the CLI. A parity test keeps the
+packages' command strings aligned with the CLI.
+
+APM 0.36 stopped routing hook files by file name, so the single package no longer installs for any target. It is
+replaced by one package per harness, `ai-agent-telemetry-claude`, `ai-agent-telemetry-codex`, and
+`ai-agent-telemetry-cursor`, each declaring its own `targets:`. A repository-local consumer uninstalls the single
+package, so that APM removes the hooks it deployed, and installs the packages for the harnesses it targets.
 
 This ADR supersedes the APM-first installation assumptions in earlier design and decision records.
 Those historical records remain unchanged because they document the constraints that led here.
@@ -95,4 +100,5 @@ Those historical records remain unchanged because they document the constraints 
 - Legacy global APM cleanup can warn and leave the dependency installed without blocking native hook installation.
 - Hook status and collector delivery remain separate checks.
 - Harness trust remains a user decision, so installation may require review after a command change.
-- Existing repository-local APM consumers can migrate without an immediate package removal.
+- Existing repository-local APM consumers can migrate without an immediate package removal, once they depend on the
+  per-harness packages instead of the former single package.
