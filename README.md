@@ -365,6 +365,6 @@ manifest, or a failed removal stops the migration. The error prints the recovery
 `ai-agent-telemetry update` retry.
 
 Migration reads only the global APM manifest. It does not edit project manifests. Existing repositories that consume
-the `ai-agent-telemetry` APM hook package may keep using it while they migrate. The compatibility package remains
-available for those repository-local consumers, while the machine-wide setup above is the default for new
+the per-harness APM hook packages (`ai-agent-telemetry-claude`, `-codex`, and `-cursor`) may keep using them while they
+migrate. The compatibility packages remain available for those repository-local consumers, while the machine-wide setup above is the default for new
 installations.

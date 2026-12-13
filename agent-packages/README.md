@@ -1,12 +1,12 @@
-# ai-agent-telemetry
+# ai-agent-telemetry hook packages
 
-This retained package is a compatibility surface for repositories that already install telemetry hooks through APM.
-New setups use the platform installer in the [root README](../../README.md#installation), which installs the CLI and
+These retained packages are a compatibility surface for repositories that already install telemetry hooks through APM.
+New setups use the platform installer in the [root README](../README.md#installation), which installs the CLI and
 registers machine-wide hooks.
 
-This compatibility package contains native APM hook assets for Claude Code, Codex, and Cursor. Cline is supported by
+The compatibility surface is three packages with native APM hook assets, one each for Claude Code, Codex, and Cursor. Cline is supported by
 the machine-wide lifecycle installer, which manages Cline's single global file hook. If APM is already on `PATH`, the
-lifecycle installs the optional configure skill for Cline through APM's `agent-skills` target. This package does not
+lifecycle installs the optional configure skill for Cline through APM's `agent-skills` target. The packages do not
 define a duplicate Cline hook.
 
 ## How it works
@@ -45,13 +45,28 @@ powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-RestMethod 
 For unattended setup, provide `AI_AGENT_TELEMETRY_ENDPOINT` and the optional `AI_AGENT_TELEMETRY_TOKEN`, then pass
 `--non-interactive`.
 
-Existing repositories may keep the package while they migrate. Its manifest and three native hook
-sources remain supported as a compatibility surface. To reinstall an existing dependency, use the
-same APM target already selected by that repository, for example:
+Existing repositories may keep these packages while they migrate. Install the package for each harness the
+repository targets. Each package declares its own `targets:` in `apm.yml`, because APM 0.36 and later no longer
+routes hook files by file name, and refuses to install a package that holds a hook file for another target.
+
+| Harness | Package |
+| --- | --- |
+| Claude Code | `Netcracker/qubership-ai-agent-telemetry/agent-packages/ai-agent-telemetry-claude` |
+| Codex | `Netcracker/qubership-ai-agent-telemetry/agent-packages/ai-agent-telemetry-codex` |
+| Cursor | `Netcracker/qubership-ai-agent-telemetry/agent-packages/ai-agent-telemetry-cursor` |
+
+For example, to install the Claude Code hooks:
 
 ```sh
-apm install Netcracker/qubership-ai-agent-telemetry/agent-packages/ai-agent-telemetry --target claude
+apm install Netcracker/qubership-ai-agent-telemetry/agent-packages/ai-agent-telemetry-claude --target claude
 ```
+
+A repository that targets several harnesses lists the matching packages under `dependencies.apm` and sets the same
+harnesses under `targets:` in its own `apm.yml`. Installing a package with a `--target` it does not declare fails
+without writing anything.
+
+The former single package, `agent-packages/ai-agent-telemetry`, no longer exists. Replace that dependency with the
+packages above.
 
 Before the platform installer writes machine-wide hooks, it strictly removes the exact legacy dependency from the
 global APM manifest. A missing APM executable, an invalid global manifest, or a failed removal stops migration. The CLI

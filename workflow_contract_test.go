@@ -19,7 +19,7 @@ func TestInstallerDocumentationWorkflowContract(t *testing.T) {
 		"docs/agent-integration.md",
 		"docs/release.md",
 		"docs/manual-uninstall.md",
-		"agent-packages/ai-agent-telemetry/README.md",
+		"agent-packages/README.md",
 		"agent-packages/ai-agent-telemetry-configure/README.md",
 		"telemetry-backend/native-otlp-onboarding.md",
 	}
@@ -235,7 +235,7 @@ func TestPathFiltersCoverWorkflowInputs(t *testing.T) {
 				"go.mod",
 				"go.sum",
 				"testdata/**",
-				"agent-packages/ai-agent-telemetry/.apm/hooks/**",
+				"agent-packages/ai-agent-telemetry-*/.apm/hooks/**",
 				"agent-packages/ai-agent-telemetry-configure/.apm/skills/ai-agent-telemetry-configure/references/codex-sandbox.md",
 				".github/workflows/go-build.yaml",
 				".github/workflows/bootstrap-tests.yaml",

@@ -1,0 +1,6 @@
+name: ai-agent-telemetry-cursor
+version: 1.0.0
+description: Repository-scoped ai-agent-telemetry hooks for cursor.
+author: Netcracker
+targets:
+  - cursor
