@@ -38,9 +38,8 @@ update. The native CLI adapters also provide ownership-aware updates of user hoo
 
 Two APM use cases remain related to telemetry:
 
-- `agent-packages/ai-agent-telemetry-claude`, `-codex`, and `-cursor` are compatibility packages for existing
-  repository-local consumers. They replace the former single package `agent-packages/ai-agent-telemetry`, which APM
-  0.36 and later cannot install.
+- `agent-packages/ai-agent-telemetry` is a compatibility package for existing repository-local consumers. It depends on
+  `agent-packages/ai-agent-telemetry-claude`, `-codex`, and `-cursor`, which hold the hooks of one harness each.
 - `agent-packages/ai-agent-telemetry-configure` delivers an optional setup and repair skill.
 
 An update must move a legacy global telemetry hook registration from APM to native CLI-managed hooks. It must not

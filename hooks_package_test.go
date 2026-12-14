@@ -82,6 +82,40 @@ func TestHookPackagesDeclareOwnTarget(t *testing.T) {
 	}
 }
 
+// The former single package keeps its path so that existing dependencies on it still
+// install. It carries no hooks of its own: a hook file in it would reach every target.
+func TestLegacyHookPackageOnlyDependsOnPerHarnessPackages(t *testing.T) {
+	dir := filepath.Join("agent-packages", "ai-agent-telemetry")
+	path := filepath.Join(dir, "apm.yml")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Dependencies struct {
+			APM []string `yaml:"apm"`
+		} `yaml:"dependencies"`
+	}
+	if err := yaml.Unmarshal(data, &manifest); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	want := []string{"../ai-agent-telemetry-claude", "../ai-agent-telemetry-codex", "../ai-agent-telemetry-cursor"}
+	if !reflect.DeepEqual(manifest.Dependencies.APM, want) {
+		t.Errorf("%s dependencies.apm = %v, want %v", path, manifest.Dependencies.APM, want)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if want := []string{"apm.yml"}; !reflect.DeepEqual(names, want) {
+		t.Errorf("%s holds %v, want %v and no primitives of its own", dir, names, want)
+	}
+}
+
 func TestCodexPolicyReferenceParity(t *testing.T) {
 	path := filepath.Join(
 		"agent-packages", "ai-agent-telemetry-configure", ".apm", "skills",

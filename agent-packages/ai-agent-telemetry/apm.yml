@@ -1,0 +1,9 @@
+name: ai-agent-telemetry
+version: 1.2.0
+description: Repository-scoped ai-agent-telemetry hooks for Claude Code, Codex, and Cursor compatibility.
+author: Netcracker
+dependencies:
+  apm:
+    - ../ai-agent-telemetry-claude
+    - ../ai-agent-telemetry-codex
+    - ../ai-agent-telemetry-cursor
