@@ -140,7 +140,7 @@ blocking cleanup.
 
 Before any native hook installation, the CLI reads `~/.apm/apm.yml`. If the manifest contains the exact legacy
 telemetry hook package dependency, the CLI must remove that global dependency through APM before it writes native
-hooks. It does not edit repository-local APM manifests or remove the retained compatibility package from a project.
+hooks. It does not edit repository-local APM manifests or remove a compatibility package from a project.
 
 An unreadable or invalid global manifest, a missing APM executable, or a failed removal returns a nonzero result. The
 error names the blocking state and prints the exact `apm uninstall -g` recovery command followed by

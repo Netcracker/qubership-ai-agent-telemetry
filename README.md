@@ -364,7 +364,7 @@ must remove it through APM before it installs native hooks. A missing APM execut
 manifest, or a failed removal stops the migration. The error prints the recovery command and
 `ai-agent-telemetry update` retry.
 
-Migration reads only the global APM manifest. It does not edit project manifests. Existing repositories that consume
-the `ai-agent-telemetry` APM hook package may keep using it while they migrate. The compatibility package remains
-available for those repository-local consumers, while the machine-wide setup above is the default for new
+Migration reads only the global APM manifest. It does not edit project manifests. Repositories that install the
+hooks through APM may keep doing so while they migrate, through `ai-agent-telemetry` or the per-harness packages it
+depends on (see [the hook packages](agent-packages/README.md)). The machine-wide setup above is the default for new
 installations.

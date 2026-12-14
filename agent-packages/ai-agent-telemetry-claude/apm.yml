@@ -1,0 +1,6 @@
+name: ai-agent-telemetry-claude
+version: 1.0.0
+description: Repository-scoped ai-agent-telemetry hooks for claude.
+author: Netcracker
+targets:
+  - claude

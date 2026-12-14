@@ -257,9 +257,11 @@ native-event path as Claude Code.
 
 ## Legacy APM compatibility
 
-The retained `ai-agent-telemetry` APM hook package remains compatible with repositories that already consume it. New
-setups use the machine-wide files created by the platform installer. A parity test keeps every event registration and
-command aligned with the CLI-managed hooks while existing consumers migrate.
+The retained APM hook package `ai-agent-telemetry`, and the per-harness packages it depends on
+(`ai-agent-telemetry-claude`, `ai-agent-telemetry-codex`, and `ai-agent-telemetry-cursor`), remain available to
+repositories that install telemetry hooks through APM. New setups use the machine-wide files created by the platform
+installer. A parity test keeps every event registration and command aligned with the CLI-managed hooks while existing
+consumers migrate.
 
 [Codex spec]: superpowers/specs/2026-06-16-codex-session-parsing.md
 [Cursor workaround]: superpowers/decisions/2026-06-17-cursor-hooks-version-workaround.md

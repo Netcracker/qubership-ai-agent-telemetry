@@ -7,34 +7,36 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestHookPackageParity(t *testing.T) {
 	tests := []struct {
 		target hookTarget
-		file   string
+		pkg    string
 		merge  func(map[string]any) (bool, error)
 	}{
 		{
 			target: hookClaude,
-			file:   "skill-call-claude-hooks.json",
+			pkg:    "ai-agent-telemetry-claude",
 			merge:  mergeClaudeHook,
 		},
 		{
 			target: hookCodex,
-			file:   "skill-call-codex-hooks.json",
+			pkg:    "ai-agent-telemetry-codex",
 			merge:  mergeCodexHook,
 		},
 		{
 			target: hookCursor,
-			file:   "skill-call-cursor-hooks.json",
+			pkg:    "ai-agent-telemetry-cursor",
 			merge:  mergeCursorHook,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(string(tt.target), func(t *testing.T) {
-			path := filepath.Join("agent-packages", "ai-agent-telemetry", ".apm", "hooks", tt.file)
+			path := filepath.Join("agent-packages", tt.pkg, ".apm", "hooks", "hooks.json")
 			data, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatalf("%s hook package %s: %v", tt.target, path, err)
@@ -54,6 +56,63 @@ func TestHookPackageParity(t *testing.T) {
 				t.Fatalf("%s hook package %s = %#v, want %#v", tt.target, path, packaged, managed)
 			}
 		})
+	}
+}
+
+// APM 0.36 stopped routing hook files by file name, so each package declares its one harness
+// under targets: in apm.yml.
+func TestHookPackagesDeclareOwnTarget(t *testing.T) {
+	for _, target := range []hookTarget{hookClaude, hookCodex, hookCursor} {
+		t.Run(string(target), func(t *testing.T) {
+			path := filepath.Join("agent-packages", "ai-agent-telemetry-"+string(target), "apm.yml")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var manifest struct {
+				Targets []string `yaml:"targets"`
+			}
+			if err := yaml.Unmarshal(data, &manifest); err != nil {
+				t.Fatalf("%s: %v", path, err)
+			}
+			if want := []string{string(target)}; !reflect.DeepEqual(manifest.Targets, want) {
+				t.Fatalf("%s targets = %v, want %v", path, manifest.Targets, want)
+			}
+		})
+	}
+}
+
+// The former single package keeps its path so that existing dependencies on it still
+// install. It carries no hooks of its own: a hook file in it would reach every target.
+func TestLegacyHookPackageOnlyDependsOnPerHarnessPackages(t *testing.T) {
+	dir := filepath.Join("agent-packages", "ai-agent-telemetry")
+	path := filepath.Join(dir, "apm.yml")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Dependencies struct {
+			APM []string `yaml:"apm"`
+		} `yaml:"dependencies"`
+	}
+	if err := yaml.Unmarshal(data, &manifest); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	want := []string{"../ai-agent-telemetry-claude", "../ai-agent-telemetry-codex", "../ai-agent-telemetry-cursor"}
+	if !reflect.DeepEqual(manifest.Dependencies.APM, want) {
+		t.Errorf("%s dependencies.apm = %v, want %v", path, manifest.Dependencies.APM, want)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if want := []string{"apm.yml"}; !reflect.DeepEqual(names, want) {
+		t.Errorf("%s holds %v, want %v and no primitives of its own", dir, names, want)
 	}
 }
 
