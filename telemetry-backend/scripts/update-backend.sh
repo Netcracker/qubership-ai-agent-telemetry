@@ -1848,13 +1848,14 @@ capture_previous_image_entries() {
       update_error "active service mapping is missing or ambiguous: $service"
       return 1
     }
-    image_id=$(docker inspect --format '{{.Image}}' "$container")
+    image_id=$(docker inspect --format '{{.Image}}' "$container") || return 1
+    [[ $image_id =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
     printf 'PREVIOUS_IMAGE_%s=%s\n' "$(service_key "$service")" "$image_id"
   done
 }
 
 capture_target_image_entries() {
-  local release_dir=$1 service record services_output
+  local release_dir=$1 service record image_id services_output
   local -a services
 
   services_output=$(release_backend_services release_compose "$release_dir") || return 1
@@ -1864,7 +1865,9 @@ capture_target_image_entries() {
       update_error "target manifest lacks image identity for service: $service"
       return 1
     }
-    printf 'TARGET_IMAGE_%s=%s\n' "$(service_key "$service")" "${record#*|}"
+    image_id=${record#*|}
+    [[ $image_id =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+    printf 'TARGET_IMAGE_%s=%s\n' "$(service_key "$service")" "$image_id" || return 1
   done
 }
 
@@ -1889,7 +1892,7 @@ handle_update_signal() {
 
 update_main() {
   local requested=latest allow_large_backup=0 prune_requested=0 release_parent previous_id target_dir transaction_id
-  local current_backup_path=
+  local current_backup_path='' previous_image_output target_image_output
   local -a transaction_entries previous_image_entries target_image_entries backup_args=(--leave-stopped)
 
   while [ "$#" -gt 0 ]; do
@@ -1951,8 +1954,13 @@ update_main() {
   transaction_id="update-$(date -u +%Y%m%d%H%M%S)-$$-$RANDOM"
   transaction_entries=("FORMAT_VERSION=1" "TRANSACTION_ID=$transaction_id" "OPERATION=update" \
     "PHASE=backup-offline" "PREVIOUS_RELEASE=$previous_id" "TARGET_RELEASE=$target_id" 'BACKUP_PATH=')
-  mapfile -t previous_image_entries < <(capture_previous_image_entries "$BACKEND_ROOT/$previous_id")
-  mapfile -t target_image_entries < <(capture_target_image_entries "$target_dir")
+  if ! previous_image_output=$(capture_previous_image_entries "$BACKEND_ROOT/$previous_id") ||
+    ! target_image_output=$(capture_target_image_entries "$target_dir"); then
+    update_error 'cannot capture complete previous and target image identities'
+    return 1
+  fi
+  mapfile -t previous_image_entries <<<"$previous_image_output"
+  mapfile -t target_image_entries <<<"$target_image_output"
   transaction_image_count_is_valid "${#previous_image_entries[@]}" &&
     transaction_image_count_is_valid "${#target_image_entries[@]}" || {
     update_error 'cannot capture complete previous and target image identities'
