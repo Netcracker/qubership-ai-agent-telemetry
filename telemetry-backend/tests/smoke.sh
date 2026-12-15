@@ -342,9 +342,11 @@ sh "$script_dir/dashboard-contract.sh"
 legacy_plugin_image=ghcr.io/netcracker/qubership-grafana-plugins-init:0.22.0
 legacy_plugin_digest=sha256:3e9e0cdb02e2e7c0ef911950414b1c68f205ef9eafe9bcc1ada89a09fc4a3cfe
 plugin_settings_url=$TEST_BASE_URL/grafana/api/plugins/victoriametrics-logs-datasource/settings
+default_plugin_version=0.34.0
 initial_plugin_version=$(curl --fail --silent --show-error --cacert "$TEST_CA_CERT" --cookie "$cookie_jar" \
   "$plugin_settings_url" | jq -er '.info.version')
-[ "$initial_plugin_version" != 0.31.0 ] || fail 'plugin upgrade fixture must use a different datasource version'
+[ "$initial_plugin_version" = "$default_plugin_version" ] ||
+  fail "Grafana loaded default datasource version $initial_plugin_version, expected $default_plugin_version"
 (GRAFANA_PLUGINS_INIT_IMAGE=$legacy_plugin_image@$legacy_plugin_digest compose up -d)
 wait_for_loaded_plugin() {
   expected_plugin_version=$1
@@ -363,7 +365,7 @@ wait_for_loaded_plugin() {
 wait_for_loaded_plugin 0.31.0
 (GRAFANA_PLUGINS_INIT_IMAGE=$legacy_plugin_image@$legacy_plugin_digest compose rm -f grafana-plugins-init)
 compose up -d
-wait_for_loaded_plugin "$initial_plugin_version"
+wait_for_loaded_plugin "$default_plugin_version"
 
 grafana_started_at=$(docker inspect --format '{{.State.StartedAt}}' "$(compose ps -q grafana)")
 compose up -d

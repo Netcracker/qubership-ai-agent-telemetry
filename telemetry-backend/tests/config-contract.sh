@@ -180,6 +180,11 @@ jq -e '.services["grafana-plugins-init"].command | join(" ") | contains("victori
 jq -e 'any(.services.caddy.volumes[]; .type == "bind" and (.source | endswith("/certs")) and
   .target == "/etc/caddy/certs" and .read_only == true)' "$rendered" >/dev/null ||
   fail 'Caddy must mount CADDY_CERTS_DIR read-only at /etc/caddy/certs'
+external_certs_dir=/srv/telemetry/tls/issued
+CADDY_CERTS_DIR=$external_certs_dir docker compose --env-file "$env_file" -f "$compose_file" config --format json |
+  jq -e --arg dir "$external_certs_dir" 'any(.services.caddy.volumes[]; .type == "bind" and .source == $dir and
+    .target == "/etc/caddy/certs" and .read_only == true)' >/dev/null ||
+  fail "Caddy must mount the configured absolute certificate directory read-only: $external_certs_dir"
 jq -e '.services.caddy.ports | length == 2' "$rendered" >/dev/null || fail 'Caddy must publish two ports'
 jq -e '[.services.collector.ports, .services.victorialogs.ports] | all(. == null)' "$rendered" >/dev/null ||
   fail 'Collector and VictoriaLogs must not publish ports'

@@ -1697,9 +1697,10 @@ write_restore_instructions() {
   cat >"$backup_work_dir/RESTORE.md" <<'EOF'
 # Restore the telemetry backend
 
-Install Docker Engine and Docker Compose on the recovery host. Registry access is required because Docker images are
-not stored in the backup. Set `BACKUP_DIR` to this backup directory and set `RELEASE_DIR` to a new immutable release
-directory. The checksums cover a separate copy of the maintenance library, so recovery does not depend on the archived
+Install Docker Engine and Docker Compose v2.17 or later on the recovery host. Run `docker compose version` to verify
+that the Compose plugin meets the minimum. Registry access is required because the backup does not include Docker
+images. Set `BACKUP_DIR` to this backup directory and set `RELEASE_DIR` to a new immutable release directory.
+The checksums cover a separate copy of the maintenance library, so recovery does not depend on the archived
 release containing that script. The checked restore helper uses the manifest for every volume identity, requires the
 exact registry image IDs, rebuilds Grafana from the archived context when the release built it locally, verifies the
 rebuilt image, starts the exact Compose project, and runs the same strict 120-second health gate as an update.

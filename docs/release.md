@@ -123,8 +123,8 @@ update stages a new release directory and copies only `.env` into it.
 
 ## Backend updater bootstrap
 
-Download and verify both standalone maintenance scripts before updating an existing installation. Run these commands
-as `root` on the backend host:
+Before updating, run `docker compose version` and check that the backend host uses Compose v2.17 or later.
+Download and verify both standalone maintenance scripts. Run these commands as `root` on the backend host:
 
 ```bash
 release_url=https://github.com/Netcracker/qubership-ai-agent-telemetry/releases/latest/download
