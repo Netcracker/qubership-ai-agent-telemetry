@@ -221,8 +221,8 @@ The same shell installer and `PATH` refresh command also apply to macOS and Linu
 
 #### Reuse the saved settings
 
-Subsequent `configure` commands reuse the saved endpoint; there is no need to repeat `--endpoint`.
-For example, to collect from all repositories instead of the default Netcracker scope:
+Subsequent `configure` commands reuse the saved endpoint. The command below replaces the saved repository allowlist
+with a single `*`. That allows supported events from any repository and from sessions outside Git repositories.
 
 ```sh
 ai-agent-telemetry configure --repo-allow '*'
