@@ -322,7 +322,147 @@ EOF
 
   cleanup_restore_portability_sandbox "$sandbox" "$project"
   trap - EXIT HUP INT TERM
+  run_restore_portability_one_shot_case
   printf '%s\n' 'PASS: maintenance cross-host restore portability contract'
+}
+
+# Restores a release that runs Grafana from a registry image and installs its plugins with the one-shot service.
+run_restore_portability_one_shot_case() {
+  local sandbox backup_root backup_dir source_dir release_dir project registry_id
+  local cert_dir invalid_backup https_address response running_id service state
+  local -a containers maintenance_env
+
+  sandbox=$(mktemp -d /tmp/telemetry-restore-one-shot.XXXXXX)
+  project="telemetry_restore_one_shot_$RANDOM$RANDOM"
+  trap 'cleanup_restore_portability_sandbox "${sandbox:-}" "${project:-}"' EXIT HUP INT TERM
+  backup_root=$sandbox/backups
+  source_dir=$sandbox/source/original
+  release_dir=$sandbox/backend/restored
+  mkdir -p "$backup_root" "$source_dir"
+  ln -s original "$sandbox/source/latest"
+  cp "$backend_dir/.env.example" "$source_dir/.env"
+  maintenance_env=(
+    TELEMETRY_MAINTENANCE_TEST_MODE=1
+    "TELEMETRY_TEST_BACKEND_ROOT=$sandbox/source"
+    "TELEMETRY_TEST_BACKUP_ROOT=$backup_root"
+    "TELEMETRY_TEST_PROJECT_NAME=$project"
+    TELEMETRY_TEST_SKIP_REMOTE_PROBES=1
+    TELEMETRY_TEST_HEALTH_ATTEMPTS=5
+    TELEMETRY_TEST_STABILITY_SECONDS=0
+  )
+  cert_dir=$sandbox/external-certs
+  install -d -m 700 "$cert_dir/nested"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
+    -out "$cert_dir/nested/server certificate.crt" -keyout "$cert_dir/server.key" 2>"$sandbox/openssl.log" ||
+    fail 'could not generate the TLS fixture certificate'
+  install -m 600 "$cert_dir/nested/server certificate.crt" "$sandbox/expected.crt"
+  {
+    printf 'CADDY_CERTS_DIR=%s\n' "$cert_dir"
+    printf '%s\n' "CADDY_TLS='\"/etc/caddy/certs/nested/server certificate.crt\" /etc/caddy/certs/server.key'"
+  } >>"$source_dir/.env"
+  cat >"$source_dir/Caddyfile" <<'EOF'
+{
+  auto_https disable_redirects
+}
+https://localhost {
+  tls {$CADDY_TLS}
+  respond "restored TLS"
+}
+EOF
+  cat >"$source_dir/docker-compose.yml" <<'EOF'
+services:
+  caddy:
+    image: caddy:2
+    environment: ["CADDY_TLS=${CADDY_TLS}"]
+    ports: ["127.0.0.1::443"]
+    stop_grace_period: 1s
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${CADDY_CERTS_DIR}:/etc/caddy/certs:ro
+      - caddy-data:/data
+  collector: {image: alpine:3.20, command: ["sh", "-c", "while :; do sleep 3600; done"], stop_grace_period: 1s}
+  grafana-plugins-init:
+    image: alpine:3.20
+    command: ["sh", "-c", "printf installed >/plugins/sentinel"]
+    restart: "no"
+    volumes: [grafana-plugins:/plugins]
+  grafana:
+    image: alpine:3.20
+    command: ["sh", "-c", "test -f /plugins/sentinel && while :; do sleep 3600; done"]
+    stop_grace_period: 1s
+    depends_on: {grafana-plugins-init: {condition: service_completed_successfully}}
+    volumes: [grafana-plugins:/plugins:ro]
+  victorialogs: {image: alpine:3.20, command: ["sh", "-c", "while :; do sleep 3600; done"], stop_grace_period: 1s}
+  victoriametrics: {image: alpine:3.20, command: ["sh", "-c", "while :; do sleep 3600; done"], stop_grace_period: 1s}
+volumes:
+  caddy-data: {}
+  grafana-plugins: {}
+EOF
+  printf 'unrelated TLS file\n' >"$cert_dir/unrelated.pem"
+  docker compose -p "$project" -f "$source_dir/docker-compose.yml" up -d
+  registry_id=$(docker image inspect --format '{{.Id}}' alpine:3.20)
+  env "${maintenance_env[@]}" "$backup_script" --target-label external-tls
+  backup_dir=$(single_completed_backup "$backup_root")
+  (cd "$backup_dir" && sha256sum -c SHA256SUMS >/dev/null) ||
+    fail 'the published TLS backup did not pass checksum verification'
+  [ -d "$backup_dir/caddy-tls" ] || fail 'the published backup omitted the Caddy TLS pair'
+  [ "$(stat -c '%a' "$backup_dir/caddy-tls")" = 700 ] &&
+    [ "$(stat -c '%a' "$backup_dir/caddy-tls/certificate.pem")" = 600 ] &&
+    [ "$(stat -c '%a' "$backup_dir/caddy-tls/key.pem")" = 600 ] ||
+    fail 'backed-up TLS material is not private'
+  cmp -s "$backup_dir/caddy-tls/certificate.pem" "$cert_dir/nested/server certificate.crt" &&
+    cmp -s "$backup_dir/caddy-tls/key.pem" "$cert_dir/server.key" &&
+    [ ! -e "$backup_dir/caddy-tls/unrelated.pem" ] ||
+    fail 'backup did not capture exactly the configured TLS pair'
+  # Caddy can keep serving its loaded pair while a renewal replaces one mounted file.
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$cert_dir/replacement.key" \
+    2>"$sandbox/openssl.log" || fail 'could not generate a mismatched fixture key'
+  mv "$cert_dir/replacement.key" "$cert_dir/server.key"
+  assert_fails_with 'the backed-up Caddy certificate and key cannot be loaded together' \
+    env "${maintenance_env[@]}" "$backup_script" --target-label mismatched-tls
+  [ "$(single_completed_backup "$backup_root")" = "$backup_dir" ] ||
+    fail 'backup published an archive with a mismatched TLS pair'
+  [ -n "$(docker compose -p "$project" -f "$source_dir/docker-compose.yml" ps -q --status running caddy)" ] ||
+    fail 'a rejected TLS pair interrupted the running Caddy service'
+  docker compose -p "$project" -f "$source_dir/docker-compose.yml" down -v
+  mv "$cert_dir" "$sandbox/source-certs-unavailable"
+  invalid_backup=$sandbox/invalid-tls-backup
+  cp -a "$backup_dir" "$invalid_backup"
+  printf 'corrupted fixture\n' >>"$invalid_backup/caddy-tls/key.pem"
+  assert_fails_with 'caddy-tls/key.pem: FAILED' "$invalid_backup/restore-backend.sh" "$invalid_backup" \
+    "$sandbox/backend/restored-invalid"
+
+  TELEMETRY_MAINTENANCE_TEST_MODE=1 TELEMETRY_TEST_BACKEND_ROOT="$sandbox/backend" \
+    TELEMETRY_TEST_BACKUP_ROOT="$sandbox" TELEMETRY_TEST_PROJECT_NAME="$project" \
+    TELEMETRY_TEST_SKIP_REMOTE_PROBES=1 TELEMETRY_TEST_HEALTH_ATTEMPTS=5 TELEMETRY_TEST_STABILITY_SECONDS=0 \
+    "$backup_dir/restore-backend.sh" "$backup_dir" "$release_dir" >/dev/null ||
+    fail 'portability restore of a one-shot plugin release failed'
+  https_address=$(docker compose --project-name "$project" --project-directory "$release_dir" \
+    --env-file "$release_dir/.env" -f "$release_dir/docker-compose.yml" port caddy 443)
+  response=$(curl --fail --silent --show-error --retry 5 --retry-connrefused --retry-delay 1 \
+    --cacert "$sandbox/expected.crt" "https://localhost:${https_address##*:}/")
+  [ "$response" = 'restored TLS' ] || fail 'restored Caddy did not serve HTTPS with the backed-up certificate'
+  [ "$(stat -c '%a' "$sandbox/backend/.restored-tls-restored")" = 700 ] &&
+    [ "$(stat -c '%a' "$sandbox/backend/.restored-tls-restored/key.pem")" = 600 ] ||
+    fail 'restored TLS material is not private'
+  for service in collector grafana victorialogs victoriametrics; do
+    mapfile -t containers < <(docker ps -q --filter "label=com.docker.compose.project=$project" \
+      --filter "label=com.docker.compose.service=$service")
+    [ "${#containers[@]}" -eq 1 ] || fail "one-shot portability restore did not start one $service container"
+    running_id=$(docker inspect --format '{{.Image}}' "${containers[0]}")
+    [ "$running_id" = "$registry_id" ] || fail "one-shot portability restore changed registry image identity: $service"
+  done
+  mapfile -t containers < <(docker ps -aq --filter "label=com.docker.compose.project=$project" \
+    --filter 'label=com.docker.compose.service=grafana-plugins-init')
+  [ "${#containers[@]}" -eq 1 ] || fail 'one-shot portability restore did not run the plugin service once'
+  state=$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}} {{.Image}}' "${containers[0]}")
+  [ "$state" = "exited 0 $registry_id" ] || fail "one-shot plugin service did not complete with its image: $state"
+  if docker image inspect "${project}-grafana:restored" >/dev/null 2>&1; then
+    fail 'one-shot portability restore built a local Grafana image'
+  fi
+
+  cleanup_restore_portability_sandbox "$sandbox" "$project"
+  trap - EXIT HUP INT TERM
 }
 
 run_backup_suite() {
@@ -946,11 +1086,11 @@ run_cli_suite() {
       fi
       if [ "$1" = run ]; then
         printf '%s\n' \
-          $'caddy\tregistry.example/caddy:1' \
-          $'collector\tregistry.example/collector:1' \
-          $'grafana\tregistry.example/grafana:1' \
-          $'victorialogs\tregistry.example/victorialogs:1' \
-          $'victoriametrics\tregistry.example/victoriametrics:1'
+          $'caddy\tregistry.example/caddy:1\tregistry' \
+          $'collector\tregistry.example/collector:1\tregistry' \
+          $'grafana\tregistry.example/grafana:1\tbuild' \
+          $'victorialogs\tregistry.example/victorialogs:1\tregistry' \
+          $'victoriametrics\tregistry.example/victoriametrics:1\tregistry'
         return 0
       fi
       if [ "$1" = ps ]; then
@@ -984,6 +1124,132 @@ run_cli_suite() {
     grep -F '    image: ai-agent-telemetry-backend-grafana:ordered-release' \
       "$release_dir/.maintenance-compose.yml" >/dev/null || exit 1
   ) || fail 'image pinning associated Compose images by output position instead of service name'
+
+  (
+    # shellcheck disable=SC1090,SC1091
+    TELEMETRY_SOURCE_ONLY=1 source "$backup_script"
+    [ "$(canonical_backend_services victoriametrics grafana-plugins-init grafana collector victorialogs caddy |
+      tr '\n' ' ')" = 'caddy collector grafana victorialogs victoriametrics grafana-plugins-init ' ] || exit 1
+    [ "$(canonical_backend_services caddy collector grafana victorialogs victoriametrics | tr '\n' ' ')" = \
+      'caddy collector grafana victorialogs victoriametrics ' ] || exit 1
+    run_fails canonical_backend_services caddy collector grafana victorialogs victoriametrics alertmanager
+    run_fails canonical_backend_services caddy collector victorialogs victoriametrics grafana-plugins-init
+    run_fails canonical_backend_services caddy caddy collector grafana victorialogs victoriametrics
+    [ "$(service_key grafana-plugins-init)" = GRAFANA_PLUGINS_INIT ] || exit 1
+  ) || fail 'backend service ordering accepted an unknown or missing service, or misordered the one-shot service'
+
+  (
+    # shellcheck disable=SC1090,SC1091
+    TELEMETRY_SOURCE_ONLY=1 source "$backup_script"
+    # shellcheck disable=SC2329 # service_health_state reaches Docker through this test double.
+    docker() {
+      [ "$1" = inspect ] || return 1
+      case " $* " in
+        *'{{.State.ExitCode}}'*) printf '%s\n' "$TELEMETRY_TEST_ONE_SHOT_STATE" ;;
+        *) printf '%s\n' 'running healthy' ;;
+      esac
+    }
+    [ "$(TELEMETRY_TEST_ONE_SHOT_STATE='exited 0' service_health_state grafana-plugins-init container)" = \
+      'running none' ] || exit 1
+    [ "$(TELEMETRY_TEST_ONE_SHOT_STATE='exited 1' service_health_state grafana-plugins-init container)" = \
+      'exited 1' ] || exit 1
+    [ "$(TELEMETRY_TEST_ONE_SHOT_STATE='running 0' service_health_state grafana-plugins-init container)" = \
+      'running 0' ] || exit 1
+    [ "$(service_health_state grafana container)" = 'running healthy' ] || exit 1
+  ) || fail 'health gate accepted a one-shot service that failed or has not finished'
+
+  (
+    # shellcheck disable=SC1090,SC1091
+    TELEMETRY_SOURCE_ONLY=1 source "$backup_script"
+    export TELEMETRY_MAINTENANCE_TEST_MODE=1 TELEMETRY_TEST_BACKEND_ROOT=$sandbox/backend
+    maintenance_init
+    release_dir=$sandbox/backend/one-shot-release
+    mkdir -p "$release_dir"
+    : >"$release_dir/docker-compose.yml"
+    : >"$release_dir/.env"
+    # shellcheck disable=SC2329 # pin_active_images reaches Compose and Docker through this test double.
+    docker() {
+      local argument service='' all=0
+
+      if [ "$1" = compose ]; then
+        case " $* " in
+          *' config --services '*)
+            printf '%s\n' grafana-plugins-init caddy collector grafana victorialogs victoriametrics
+            ;;
+          *' config --quiet '*) return 0 ;;
+        esac
+        return 0
+      fi
+      if [ "$1" = run ]; then
+        printf '%s\n' \
+          $'caddy\tregistry.example/caddy:1\tregistry' \
+          $'collector\tregistry.example/collector:1\tregistry' \
+          $'grafana\tregistry.example/grafana:1\tregistry' \
+          $'grafana-plugins-init\tregistry.example/grafana-plugins-init:1\tregistry' \
+          $'victorialogs\tregistry.example/victorialogs:1\tregistry' \
+          $'victoriametrics\tregistry.example/victoriametrics:1\tregistry'
+        return 0
+      fi
+      if [ "$1" = ps ]; then
+        for argument in "$@"; do
+          case "$argument" in
+            -aq) all=1 ;;
+            label=com.docker.compose.service=*) service=${argument##*=} ;;
+          esac
+        done
+        # A stopped one-shot container is visible only to docker ps -a.
+        [ "$service" != grafana-plugins-init ] || [ "$all" -eq 1 ] || return 0
+        printf 'container-%s\n' "$service"
+        return 0
+      fi
+      if [ "$1" = inspect ]; then
+        service=${!#}
+        case " $* " in
+          *'{{.State.ExitCode}}'*) printf '%s\n' 'exited 0' ;;
+          *) fixture_image_id one-shot-release "${service#container-}" ;;
+        esac
+        return 0
+      fi
+      if [ "$1" = image ] && [ "$2" = inspect ]; then
+        printf '%s\n' \
+          registry.example/caddy@sha256:caddy \
+          registry.example/collector@sha256:collector \
+          registry.example/grafana@sha256:grafana \
+          registry.example/grafana-plugins-init@sha256:grafana-plugins-init \
+          registry.example/victorialogs@sha256:victorialogs \
+          registry.example/victoriametrics@sha256:victoriametrics
+        return 0
+      fi
+      return 1
+    }
+    pin_active_images "$release_dir"
+    for service in caddy collector grafana grafana-plugins-init victorialogs victoriametrics; do
+      grep -Fx "    image: registry.example/$service@sha256:$service" \
+        "$release_dir/.maintenance-compose.yml" >/dev/null || exit 1
+    done
+    [ "$(grep -c '^  [a-z-]*:$' "$release_dir/.maintenance-compose.yml")" -eq 6 ] || exit 1
+  ) || fail 'image pinning did not pin a registry Grafana image and the stopped one-shot service by digest'
+
+  (
+    # shellcheck disable=SC1090,SC1091
+    TELEMETRY_SOURCE_ONLY=1 source "$backup_script"
+    export TELEMETRY_MAINTENANCE_TEST_MODE=1 TELEMETRY_TEST_BACKEND_ROOT=$sandbox/backend
+    maintenance_init
+    mkdir -p "$BACKEND_ROOT/previous"
+    entries=('FORMAT_VERSION=1' 'TRANSACTION_ID=one-shot-test' 'OPERATION=backup' 'PHASE=backup-offline' \
+      'PREVIOUS_RELEASE=previous' "BACKUP_PATH=$(dirname "$BACKEND_ROOT")/backups/pre-one-shot")
+    for service in caddy collector grafana victorialogs victoriametrics; do
+      entries+=("PREVIOUS_IMAGE_${service^^}=$(fixture_image_id previous "$service")")
+    done
+    write_transaction "${entries[@]}" "PREVIOUS_IMAGE_GRAFANA_PLUGINS_INIT=$(fixture_image_id previous init)"
+    validate_transaction_state
+    [ "$(transaction_image_services PREVIOUS | tail -n 1)" = grafana-plugins-init ] || exit 1
+    write_transaction "${entries[@]}" "PREVIOUS_IMAGE_ALERTMANAGER=$(fixture_image_id previous alertmanager)"
+    run_fails validate_transaction_state
+    write_transaction "${entries[@]}" 'PREVIOUS_IMAGE_GRAFANA_PLUGINS_INIT=sha256:abc'
+    run_fails validate_transaction_state
+    clear_transaction
+  ) || fail 'transaction parser rejected a one-shot image ID or accepted an unknown or noncanonical one'
 
   (
     # shellcheck disable=SC1090,SC1091
@@ -1230,18 +1496,18 @@ run_cli_suite() {
           printf '%s\n' "$json_count" >"$preoffline_root/json-count"
           if [ "$json_count" -eq 1 ]; then
             printf '%s\n' \
-              $'caddy\tregistry.example/caddy:1' \
-              $'collector\tregistry.example/collector:1' \
-              $'grafana\tregistry.example/grafana:1' \
-              $'victorialogs\tregistry.example/victorialogs:1' \
-              $'victoriametrics\tregistry.example/victoriametrics:1'
+              $'caddy\tregistry.example/caddy:1\tregistry' \
+              $'collector\tregistry.example/collector:1\tregistry' \
+              $'grafana\tregistry.example/grafana:1\tbuild' \
+              $'victorialogs\tregistry.example/victorialogs:1\tregistry' \
+              $'victoriametrics\tregistry.example/victoriametrics:1\tregistry'
           else
             printf '%s\n' \
-              "caddy"$'\t'"registry.example/caddy@$fixture_registry_digest" \
-              "collector"$'\t'"registry.example/collector@$fixture_registry_digest" \
-              $'grafana\tpreoffline_status_test-grafana:previous' \
-              "victorialogs"$'\t'"registry.example/victorialogs@$fixture_registry_digest" \
-              "victoriametrics"$'\t'"registry.example/victoriametrics@$fixture_registry_digest"
+              "caddy"$'\t'"registry.example/caddy@$fixture_registry_digest"$'\tregistry' \
+              "collector"$'\t'"registry.example/collector@$fixture_registry_digest"$'\tregistry' \
+              $'grafana\tpreoffline_status_test-grafana:previous\tbuild' \
+              "victorialogs"$'\t'"registry.example/victorialogs@$fixture_registry_digest"$'\tregistry' \
+              "victoriametrics"$'\t'"registry.example/victoriametrics@$fixture_registry_digest"$'\tregistry'
           fi
           return 0
         fi
@@ -1457,7 +1723,7 @@ EOF
 }
 
 run_activation_suite() {
-  local sandbox backend_root backup_path project command_log state docker_dir service output
+  local sandbox backend_root backup_path project command_log state docker_dir service output failed_release
 
   sandbox=$(mktemp -d /tmp/telemetry-activation.XXXXXX)
   trap 'rm -rf "${sandbox:-}"' EXIT HUP INT TERM
@@ -1504,6 +1770,58 @@ esac
 printf '%s\n' '{}'
 EOF
   chmod 700 "$docker_dir/curl"
+
+  # Both releases declare an initializer. A producer can fail after writing the five core identities.
+  for failed_release in previous target; do
+    failed_release=$failed_release sandbox=$sandbox backend_root=$backend_root bash -c '
+      TELEMETRY_SOURCE_ONLY=1 source "$0"
+      BACKEND_ROOT=$backend_root
+      TRANSACTION_FILE=$sandbox/capture-transaction
+      replace_latest previous
+      # shellcheck disable=SC2329 # update_main calls these pre-transaction fixture hooks.
+      maintenance_init() { :; }
+      # shellcheck disable=SC2329
+      acquire_maintenance_lock() { maintenance_lock_fd=9; }
+      # shellcheck disable=SC2329
+      recover_transaction() { :; }
+      # shellcheck disable=SC2329
+      resolve_source() { :; }
+      # shellcheck disable=SC2329
+      stage_release() { target_id=target; }
+      # shellcheck disable=SC2329
+      is_active_target() { return 1; }
+      # shellcheck disable=SC2329
+      cleanup_update_temps() { :; }
+      # shellcheck disable=SC2329
+      release_maintenance_lock() { :; }
+      # shellcheck disable=SC2329
+      release_backend_services() {
+        printf "%s\n" caddy collector grafana victorialogs victoriametrics grafana-plugins-init
+      }
+      # shellcheck disable=SC2329
+      service_identity_container() {
+        [ "$failed_release:$1" != previous:grafana-plugins-init ] || return 1
+        printf "%s\n" "$1"
+      }
+      # shellcheck disable=SC2329
+      docker() { fixture_image_id previous "${!#}"; }
+      # shellcheck disable=SC2329
+      manifest_value() {
+        [ "$failed_release:$2" != target:image.grafana-plugins-init ] || return 1
+        printf "fixture/%s:target|%s\n" "${2#image.}" "$(fixture_image_id target "${2#image.}")"
+      }
+      # shellcheck disable=SC2329
+      backup_main() { return 1; }
+      if update_main; then
+        exit 1
+      fi
+      if [ -e "$TRANSACTION_FILE" ]; then
+        printf "%s\n" "$failed_release capture failure published a transaction" >&2
+        exit 1
+      fi
+      replace_latest target
+    ' "$update_script" || fail "update accepted partial $failed_release image capture"
+  done
 
   (
     export PATH="$docker_dir:$PATH" TELEMETRY_MAINTENANCE_TEST_MODE=1
@@ -1758,7 +2076,8 @@ if [ "$1" = pull ]; then
       caddy:2|otel/opentelemetry-collector-contrib:0.119.0|victoriametrics/victoria-logs:v1.16.0-victorialogs|\
       victoriametrics/victoria-metrics:v1.148.0|example/alertmanager:1.0|\
       "$TELEMETRY_TEST_CURRENT_CADDY_REFERENCE"|"$TELEMETRY_TEST_CURRENT_COLLECTOR_REFERENCE"|\
-      "$TELEMETRY_TEST_CURRENT_VLOGS_REFERENCE"|"$TELEMETRY_TEST_CURRENT_VMETRICS_REFERENCE")
+      "$TELEMETRY_TEST_CURRENT_VLOGS_REFERENCE"|"$TELEMETRY_TEST_CURRENT_VMETRICS_REFERENCE"|\
+      "$TELEMETRY_TEST_CURRENT_GRAFANA_REFERENCE"|"$TELEMETRY_TEST_CURRENT_PLUGINS_REFERENCE")
       exit 0
       ;;
     *)
@@ -1777,6 +2096,8 @@ if [ "$1" = image ] && [ "$2" = inspect ]; then
     "$TELEMETRY_TEST_CURRENT_COLLECTOR_REFERENCE") document="[{\"Id\":\"sha256:collector-local\",\"RepoDigests\":[\"$TELEMETRY_TEST_CURRENT_COLLECTOR_DIGEST_REFERENCE\"]}]" ;;
     "$TELEMETRY_TEST_CURRENT_VLOGS_REFERENCE") document="[{\"Id\":\"sha256:vlogs-local\",\"RepoDigests\":[\"$TELEMETRY_TEST_CURRENT_VLOGS_DIGEST_REFERENCE\"]}]" ;;
     "$TELEMETRY_TEST_CURRENT_VMETRICS_REFERENCE") document="[{\"Id\":\"sha256:vmetrics-local\",\"RepoDigests\":[\"$TELEMETRY_TEST_CURRENT_VMETRICS_DIGEST_REFERENCE\"]}]" ;;
+    "$TELEMETRY_TEST_CURRENT_GRAFANA_REFERENCE") document="[{\"Id\":\"sha256:grafana-registry-local\",\"RepoDigests\":[\"$TELEMETRY_TEST_CURRENT_GRAFANA_DIGEST_REFERENCE\"]}]" ;;
+    "$TELEMETRY_TEST_CURRENT_PLUGINS_REFERENCE") document="[{\"Id\":\"sha256:plugins-init-local\",\"RepoDigests\":[\"$TELEMETRY_TEST_CURRENT_PLUGINS_DIGEST_REFERENCE\"]}]" ;;
     caddy:2) document='[{"Id":"sha256:caddy-local","RepoDigests":["caddy@sha256:caddyfixture"]}]' ;;
     otel/opentelemetry-collector-contrib:0.119.0) document='[{"Id":"sha256:collector-local","RepoDigests":["otel/opentelemetry-collector-contrib@sha256:collectorfixture"]}]' ;;
     victoriametrics/victoria-logs:v1.16.0-victorialogs) document='[{"Id":"sha256:vlogs-local","RepoDigests":["victoriametrics/victoria-logs@sha256:vlogsfixture"]}]' ;;
@@ -1786,6 +2107,8 @@ if [ "$1" = image ] && [ "$2" = inspect ]; then
     "$TELEMETRY_TEST_CURRENT_COLLECTOR_DIGEST_REFERENCE") document='[{"Id":"sha256:collector-local","RepoDigests":[]}]' ;;
     "$TELEMETRY_TEST_CURRENT_VLOGS_DIGEST_REFERENCE") document='[{"Id":"sha256:vlogs-local","RepoDigests":[]}]' ;;
     "$TELEMETRY_TEST_CURRENT_VMETRICS_DIGEST_REFERENCE") document='[{"Id":"sha256:vmetrics-local","RepoDigests":[]}]' ;;
+    "$TELEMETRY_TEST_CURRENT_GRAFANA_DIGEST_REFERENCE") document='[{"Id":"sha256:grafana-registry-local","RepoDigests":[]}]' ;;
+    "$TELEMETRY_TEST_CURRENT_PLUGINS_DIGEST_REFERENCE") document='[{"Id":"sha256:plugins-init-local","RepoDigests":[]}]' ;;
     caddy@sha256:caddyfixture) document='[{"Id":"sha256:caddy-local","RepoDigests":[]}]' ;;
     otel/opentelemetry-collector-contrib@sha256:collectorfixture) document='[{"Id":"sha256:collector-local","RepoDigests":[]}]' ;;
     victoriametrics/victoria-logs@sha256:vlogsfixture) document='[{"Id":"sha256:vlogs-local","RepoDigests":[]}]' ;;
@@ -1924,9 +2247,10 @@ for compose_file in sys.argv[1:]:
             continue
         if current is None:
             continue
-        image = re.match(r"^    image: ([^\s]+)\s*$", line)
+        image = re.match(r"^    image: (?:&[\w-]+ )?([^\s]+)\s*$", line)
         if image:
-            services[current]["image"] = image.group(1)
+            # Compose resolves ${VARIABLE:-default} to the default when .env leaves the variable unset.
+            services[current]["image"] = re.sub(r"^\$\{[A-Z0-9_]+:-(.+)\}$", r"\1", image.group(1))
         if re.match(r"^    build:\s*$", line):
             services[current]["build"] = {"context": "./grafana"}
 print(json.dumps({"services": services}))
@@ -1944,7 +2268,7 @@ EOF
 run_resolution_suite() {
   local sandbox fixture_pid fixture_port fixture_log output docker_dir release_target requests implicit_identity explicit_identity
   local release_dist rendered_compose
-  local caddy_reference collector_reference vlogs_reference vmetrics_reference
+  local caddy_reference collector_reference vlogs_reference vmetrics_reference grafana_reference plugins_reference
 
   [ -x "$update_script" ] || fail 'update-backend.sh does not exist or is not executable'
   rendered_compose=$(docker compose --env-file "$backend_dir/.env.example" \
@@ -1953,7 +2277,10 @@ run_resolution_suite() {
   collector_reference=$(jq -r '.services.collector.image' <<<"$rendered_compose")
   vlogs_reference=$(jq -r '.services.victorialogs.image' <<<"$rendered_compose")
   vmetrics_reference=$(jq -r '.services.victoriametrics.image' <<<"$rendered_compose")
-  for reference in "$caddy_reference" "$collector_reference" "$vlogs_reference" "$vmetrics_reference"; do
+  grafana_reference=$(jq -r '.services.grafana.image' <<<"$rendered_compose")
+  plugins_reference=$(jq -r '.services["grafana-plugins-init"].image' <<<"$rendered_compose")
+  for reference in "$caddy_reference" "$collector_reference" "$vlogs_reference" "$vmetrics_reference" \
+    "$grafana_reference" "$plugins_reference"; do
     [[ $reference =~ @sha256:[0-9a-f]{64}$ ]] || fail "current backend image is not digest-pinned: $reference"
   done
   export TELEMETRY_TEST_CURRENT_CADDY_REFERENCE=$caddy_reference
@@ -1964,6 +2291,10 @@ run_resolution_suite() {
   export TELEMETRY_TEST_CURRENT_COLLECTOR_DIGEST_REFERENCE="otel/opentelemetry-collector-contrib@${collector_reference##*@}"
   export TELEMETRY_TEST_CURRENT_VLOGS_DIGEST_REFERENCE="victoriametrics/victoria-logs@${vlogs_reference##*@}"
   export TELEMETRY_TEST_CURRENT_VMETRICS_DIGEST_REFERENCE="victoriametrics/victoria-metrics@${vmetrics_reference##*@}"
+  export TELEMETRY_TEST_CURRENT_GRAFANA_REFERENCE=$grafana_reference
+  export TELEMETRY_TEST_CURRENT_PLUGINS_REFERENCE=$plugins_reference
+  export TELEMETRY_TEST_CURRENT_GRAFANA_DIGEST_REFERENCE="grafana/grafana@${grafana_reference##*@}"
+  export TELEMETRY_TEST_CURRENT_PLUGINS_DIGEST_REFERENCE="${plugins_reference%%:*}@${plugins_reference##*@}"
   export TELEMETRY_TEST_STAGE_ONLY=1
   sandbox=$(mktemp -d /tmp/telemetry-resolution.XXXXXX)
   trap 'kill "${fixture_pid:-}" >/dev/null 2>&1 || true; rm -rf "${sandbox:-}"' EXIT HUP INT TERM
@@ -2055,6 +2386,12 @@ run_resolution_suite() {
   release_target=release-$(printf '%s' v1.2.3 | sha256sum | cut -c1-20)
   grep -Fx 'resolved_identity=v1.2.3' "$sandbox/backend/$release_target/.deployment-manifest" >/dev/null ||
     fail 'release manifest lost its immutable tag identity'
+  grep -Fx "image.grafana=$TELEMETRY_TEST_CURRENT_GRAFANA_DIGEST_REFERENCE|sha256:grafana-registry-local" \
+    "$sandbox/backend/$release_target/.deployment-manifest" >/dev/null ||
+    fail 'release manifest does not pin the registry Grafana image'
+  grep -Fx "image.grafana-plugins-init=$TELEMETRY_TEST_CURRENT_PLUGINS_DIGEST_REFERENCE|sha256:plugins-init-local" \
+    "$sandbox/backend/$release_target/.deployment-manifest" >/dev/null ||
+    fail 'release manifest does not pin the Grafana plugin image'
   if output=$(run_update --ref latest 2>&1); then
     :
   else
