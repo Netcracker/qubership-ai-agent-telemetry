@@ -42,7 +42,7 @@ services:
 
   # Copies the Grafana plugins this backend needs from the plugin image into grafana-plugins, then exits.
   grafana-plugins-init:
-    image: ${GRAFANA_PLUGINS_INIT_IMAGE:-ghcr.io/netcracker/qubership-grafana-plugins-init:0.23.0@sha256:8c2836dae2c87b222011fda0bc22b39b388b28286b38caa1b4349c91b3c36e11}
+    image: &grafana-plugins-image ${GRAFANA_PLUGINS_INIT_IMAGE:-ghcr.io/netcracker/qubership-grafana-plugins-init:0.23.0@sha256:8c2836dae2c87b222011fda0bc22b39b388b28286b38caa1b4349c91b3c36e11}
     # The image's default user cannot write to a new, root-owned volume. No capabilities are needed to write there as
     # its owner.
     user: "0:0"
@@ -53,16 +53,25 @@ services:
     entrypoint: ["/bin/sh", "-eu", "-c"]
     command:
       - |
+        plugin=victoriametrics-logs-datasource
+        source=/etc/grafana/plugins/$$plugin
+        target=/plugins/$$plugin
+        test -d "$$source"
+        if [ "$$(find /plugins -mindepth 1 -maxdepth 1 -print)" = "$$target" ] &&
+          diff -qr "$$source" "$$target" >/dev/null; then
+          exit 0
+        fi
         find /plugins -mindepth 1 -delete
-        for plugin in victoriametrics-logs-datasource; do
-          cp -R "/etc/grafana/plugins/$$plugin" /plugins/
-        done
+        cp -R "$$source" /plugins/
     volumes:
       - grafana-plugins:/plugins
     restart: "no"
 
   grafana:
     image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    labels:
+      # Recreate Grafana on plugin image changes even if the earlier initializer container was removed.
+      io.qubership.ai-agent-telemetry.grafana-plugins-image: *grafana-plugins-image
     environment:
       - GF_SERVER_ROOT_URL=https://${SITE_ADDRESS}:${HTTPS_PORT:-443}/grafana/
       - GF_SERVER_SERVE_FROM_SUB_PATH=true
