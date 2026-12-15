@@ -1723,7 +1723,7 @@ EOF
 }
 
 run_activation_suite() {
-  local sandbox backend_root backup_path project command_log state docker_dir service output
+  local sandbox backend_root backup_path project command_log state docker_dir service output failed_release
 
   sandbox=$(mktemp -d /tmp/telemetry-activation.XXXXXX)
   trap 'rm -rf "${sandbox:-}"' EXIT HUP INT TERM
@@ -1770,6 +1770,58 @@ esac
 printf '%s\n' '{}'
 EOF
   chmod 700 "$docker_dir/curl"
+
+  # Both releases declare an initializer. A producer can fail after writing the five core identities.
+  for failed_release in previous target; do
+    failed_release=$failed_release sandbox=$sandbox backend_root=$backend_root bash -c '
+      TELEMETRY_SOURCE_ONLY=1 source "$0"
+      BACKEND_ROOT=$backend_root
+      TRANSACTION_FILE=$sandbox/capture-transaction
+      replace_latest previous
+      # shellcheck disable=SC2329 # update_main calls these pre-transaction fixture hooks.
+      maintenance_init() { :; }
+      # shellcheck disable=SC2329
+      acquire_maintenance_lock() { maintenance_lock_fd=9; }
+      # shellcheck disable=SC2329
+      recover_transaction() { :; }
+      # shellcheck disable=SC2329
+      resolve_source() { :; }
+      # shellcheck disable=SC2329
+      stage_release() { target_id=target; }
+      # shellcheck disable=SC2329
+      is_active_target() { return 1; }
+      # shellcheck disable=SC2329
+      cleanup_update_temps() { :; }
+      # shellcheck disable=SC2329
+      release_maintenance_lock() { :; }
+      # shellcheck disable=SC2329
+      release_backend_services() {
+        printf "%s\n" caddy collector grafana victorialogs victoriametrics grafana-plugins-init
+      }
+      # shellcheck disable=SC2329
+      service_identity_container() {
+        [ "$failed_release:$1" != previous:grafana-plugins-init ] || return 1
+        printf "%s\n" "$1"
+      }
+      # shellcheck disable=SC2329
+      docker() { fixture_image_id previous "${!#}"; }
+      # shellcheck disable=SC2329
+      manifest_value() {
+        [ "$failed_release:$2" != target:image.grafana-plugins-init ] || return 1
+        printf "fixture/%s:target|%s\n" "${2#image.}" "$(fixture_image_id target "${2#image.}")"
+      }
+      # shellcheck disable=SC2329
+      backup_main() { return 1; }
+      if update_main; then
+        exit 1
+      fi
+      if [ -e "$TRANSACTION_FILE" ]; then
+        printf "%s\n" "$failed_release capture failure published a transaction" >&2
+        exit 1
+      fi
+      replace_latest target
+    ' "$update_script" || fail "update accepted partial $failed_release image capture"
+  done
 
   (
     export PATH="$docker_dir:$PATH" TELEMETRY_MAINTENANCE_TEST_MODE=1
