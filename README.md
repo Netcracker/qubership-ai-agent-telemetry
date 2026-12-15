@@ -214,15 +214,16 @@ export PATH="$HOME/.local/bin:$PATH"
 command -v ai-agent-telemetry
 ```
 
-Restart the OpenCode server from the shell where the check succeeded so it inherits the updated `PATH`.
-In the tested OpenChamber setup, the backend also runs in the same WSL distribution and the browser runs on Windows.
-Restart that backend after installation.
+If you start OpenCode directly, restart the server from the shell where the check succeeded.
+If OpenChamber starts the server, restart its backend from that shell or configure the backend launcher to include
+the CLI directory in `PATH`. In the tested OpenChamber setup, the backend runs in the same WSL distribution and the
+browser runs on Windows.
 The same shell installer and `PATH` refresh command also apply to macOS and Linux.
 
 #### Reuse the saved settings
 
-Subsequent `configure` commands reuse the saved endpoint. The command below replaces the saved repository allowlist
-with a single `*`. That allows supported events from any repository and from sessions outside Git repositories.
+Subsequent `configure` commands reuse the saved endpoint. Passing `--repo-allow '*'` replaces the saved repository
+allowlist with a single `*`. That allows supported events from any repository and from sessions outside Git repositories.
 
 ```sh
 ai-agent-telemetry configure --repo-allow '*'
