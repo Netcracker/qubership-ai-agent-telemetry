@@ -206,14 +206,17 @@ Run inside the same WSL distribution as the OpenCode server:
 curl -fsSL https://github.com/Netcracker/qubership-ai-agent-telemetry/releases/latest/download/install.sh | sh
 ```
 
-Either fully close and reopen the terminal and re-enter WSL, or refresh `PATH` in the current shell:
+Run `command -v ai-agent-telemetry` in the WSL shell you use to launch OpenCode, including after reopening the
+terminal. If the command prints no path, refresh `PATH` in that shell and check again.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
+command -v ai-agent-telemetry
 ```
 
-Restart the OpenCode server inside WSL so it inherits the updated `PATH`. In the tested OpenChamber setup, its
-backend also runs in the same WSL distribution; the browser runs on Windows. Restart that backend after installation.
+Restart the OpenCode server from the shell where the check succeeded so it inherits the updated `PATH`.
+In the tested OpenChamber setup, the backend also runs in the same WSL distribution and the browser runs on Windows.
+Restart that backend after installation.
 The same shell installer and `PATH` refresh command also apply to macOS and Linux.
 
 #### Reuse the saved settings
