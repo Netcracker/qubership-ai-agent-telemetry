@@ -343,12 +343,12 @@ run_restore_portability_one_shot_case() {
   cert_dir=$sandbox/external-certs
   install -d -m 700 "$cert_dir/nested"
   openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
-    -out "$cert_dir/nested/server.crt" -keyout "$cert_dir/server.key" 2>"$sandbox/openssl.log" ||
+    -out "$cert_dir/nested/server certificate.crt" -keyout "$cert_dir/server.key" 2>"$sandbox/openssl.log" ||
     fail 'could not generate the TLS fixture certificate'
-  install -m 600 "$cert_dir/nested/server.crt" "$sandbox/expected.crt"
+  install -m 600 "$cert_dir/nested/server certificate.crt" "$sandbox/expected.crt"
   {
     printf 'CADDY_CERTS_DIR=%s\n' "$cert_dir"
-    printf 'CADDY_TLS="/etc/caddy/certs/nested/server.crt /etc/caddy/certs/server.key"\n'
+    printf '%s\n' "CADDY_TLS='\"/etc/caddy/certs/nested/server certificate.crt\" /etc/caddy/certs/server.key'"
   } >>"$backup_dir/backend.env"
   cat >"$source_dir/Caddyfile" <<'EOF'
 {
@@ -427,15 +427,26 @@ EOF
     cd "$backup_dir"
     checksum_backup_members volumes/*.tar.gz
   )
-  docker compose -p "$project" -f "$source_dir/docker-compose.yml" down -v
   [ "$(stat -c '%a' "$backup_dir/caddy-tls")" = 700 ] &&
     [ "$(stat -c '%a' "$backup_dir/caddy-tls/certificate.pem")" = 600 ] &&
     [ "$(stat -c '%a' "$backup_dir/caddy-tls/key.pem")" = 600 ] ||
     fail 'backed-up TLS material is not private'
-  cmp -s "$backup_dir/caddy-tls/certificate.pem" "$cert_dir/nested/server.crt" &&
+  cmp -s "$backup_dir/caddy-tls/certificate.pem" "$cert_dir/nested/server certificate.crt" &&
     cmp -s "$backup_dir/caddy-tls/key.pem" "$cert_dir/server.key" &&
     [ ! -e "$backup_dir/caddy-tls/unrelated.pem" ] ||
     fail 'backup did not capture exactly the configured TLS pair'
+  # Caddy can keep serving its loaded pair while a renewal replaces one mounted file.
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$cert_dir/replacement.key" \
+    2>"$sandbox/openssl.log" || fail 'could not generate a mismatched fixture key'
+  mv "$cert_dir/replacement.key" "$cert_dir/server.key"
+  install -d -m 700 "$sandbox/mismatched-tls-backup"
+  (
+    # shellcheck disable=SC1090,SC1091 # Run the production backup logic against the fixture's live Caddy container.
+    TELEMETRY_SOURCE_ONLY=1 source "$backup_script"
+    PROJECT_NAME=$project assert_fails_with 'the backed-up Caddy certificate and key cannot be loaded together' \
+      archive_caddy_tls "$sandbox/mismatched-tls-backup"
+  )
+  docker compose -p "$project" -f "$source_dir/docker-compose.yml" down -v
   mv "$cert_dir" "$sandbox/source-certs-unavailable"
   invalid_backup=$sandbox/invalid-tls-backup
   cp -a "$backup_dir" "$invalid_backup"
@@ -2206,7 +2217,7 @@ for compose_file in sys.argv[1:]:
             continue
         if current is None:
             continue
-        image = re.match(r"^    image: ([^\s]+)\s*$", line)
+        image = re.match(r"^    image: (?:&[\w-]+ )?([^\s]+)\s*$", line)
         if image:
             # Compose resolves ${VARIABLE:-default} to the default when .env leaves the variable unset.
             services[current]["image"] = re.sub(r"^\$\{[A-Z0-9_]+:-(.+)\}$", r"\1", image.group(1))

@@ -1310,23 +1310,35 @@ resolve_volume_name() {
 }
 
 archive_caddy_tls() (
-  local backup_work_dir=$1 container environment tls certificate key extra source member
-  local index
-  local -a tls_paths members=(certificate.pem key.pem)
+  local backup_work_dir=$1 container environment paths_file source member caddy_image index
+  local -a tls_paths=() members=(certificate.pem key.pem)
 
   container=$(service_identity_container caddy) || return 1
   environment=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$container") || return 1
-  tls=$(sed -n 's/^CADDY_TLS=//p' <<<"$environment") || return 1
-  IFS=$' \t' read -r certificate key extra <<<"$tls"
-  [ -n "$key" ] || return 0
-  [ -z "$extra" ] && [[ $tls != *$'\n'* ]] || {
-    maintenance_error 'CADDY_TLS must name exactly one certificate and one key'
+  [[ $environment == CADDY_TLS=* || $environment == *$'\n'CADDY_TLS=* ]] || return 0
+
+  # Use Caddy's parser so quoted paths are interpreted the same way as they are at startup.
+  paths_file=$(mktemp "$backup_work_dir/.caddy-tls-paths.XXXXXX") || return 1
+  trap 'rm -f -- "$paths_file"' EXIT
+  if ! docker exec "$container" caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile |
+    docker run --rm --network none -i "$JSON_IMAGE" -rj '
+      (.apps.tls.certificates.load_files // []) |
+      .[] | (.certificate, .key) + "\u0000"
+    ' >"$paths_file"; then
+    maintenance_error 'cannot determine which TLS files Caddy uses'
+    return 1
+  fi
+  [ -s "$paths_file" ] || return 0
+  while IFS= read -r -d '' source; do
+    tls_paths+=("$source")
+  done <"$paths_file"
+  [ "${#tls_paths[@]}" -eq 2 ] || {
+    maintenance_error 'Caddy backup requires exactly one supplied certificate and private key'
     return 1
   }
 
   umask 077
   mkdir -m 700 -- "$backup_work_dir/caddy-tls" || return 1
-  tls_paths=("$certificate" "$key")
   for index in "${!tls_paths[@]}"; do
     source=${tls_paths[index]}
     member=$backup_work_dir/caddy-tls/${members[index]}
@@ -1341,6 +1353,20 @@ archive_caddy_tls() (
       return 1
     fi
   done
+
+  # Verify the captured files together in case a certificate renewal replaced one during the copy.
+  caddy_image=$(docker inspect --format '{{.Image}}' "$container") || return 1
+  if ! docker run --rm --network none -i \
+    --mount "type=bind,src=$backup_work_dir/caddy-tls,dst=/backup,readonly" "$caddy_image" \
+    caddy validate --config - --adapter caddyfile >/dev/null <<'CADDYFILE'
+https://localhost {
+	tls /backup/certificate.pem /backup/key.pem
+}
+CADDYFILE
+  then
+    maintenance_error 'the backed-up Caddy certificate and key cannot be loaded together'
+    return 1
+  fi
 )
 
 archive_source() {
@@ -1973,7 +1999,6 @@ backup_main() {
   install -d -m 700 "$backup_work_dir/volumes" || return 1
   chmod 700 "$backup_work_dir" || return 1
   install -m 600 "$ENV_FILE" "$backup_work_dir/backend.env" || return 1
-  archive_caddy_tls "$backup_work_dir" || return 1
   archive_source "$backup_work_dir" "$release_dir" || return 1
   created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
   compose_version=$(docker compose version --short) || return 1
@@ -2013,6 +2038,7 @@ backup_main() {
       return 1
     fi
   done
+  archive_caddy_tls "$backup_work_dir" || return 1
   write_restore_helper "$backup_work_dir" || return 1
   write_restore_instructions "$backup_work_dir" || return 1
   bundle_maintenance_library "$backup_work_dir" || return 1

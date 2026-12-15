@@ -345,16 +345,30 @@ plugin_settings_url=$TEST_BASE_URL/grafana/api/plugins/victoriametrics-logs-data
 initial_plugin_version=$(curl --fail --silent --show-error --cacert "$TEST_CA_CERT" --cookie "$cookie_jar" \
   "$plugin_settings_url" | jq -er '.info.version')
 [ "$initial_plugin_version" != 0.31.0 ] || fail 'plugin upgrade fixture must use a different datasource version'
-GRAFANA_PLUGINS_INIT_IMAGE=$legacy_plugin_image@$legacy_plugin_digest compose up -d
-attempt=0
-while :; do
-  loaded_plugin_version=$(curl --fail --silent --cacert "$TEST_CA_CERT" --cookie "$cookie_jar" \
-    "$plugin_settings_url" | jq -r '.info.version')
-  [ "$loaded_plugin_version" = 0.31.0 ] && break
-  attempt=$((attempt + 1))
-  [ "$attempt" -lt 30 ] || fail "Grafana loaded datasource version ${loaded_plugin_version:-unavailable}, expected 0.31.0"
-  sleep 1
-done
+(GRAFANA_PLUGINS_INIT_IMAGE=$legacy_plugin_image@$legacy_plugin_digest compose up -d)
+wait_for_loaded_plugin() {
+  expected_plugin_version=$1
+  attempt=0
+  while :; do
+    loaded_plugin_version=$(curl --fail --silent --cacert "$TEST_CA_CERT" --cookie "$cookie_jar" \
+      "$plugin_settings_url" | jq -r '.info.version')
+    [ "$loaded_plugin_version" != "$expected_plugin_version" ] || return 0
+    attempt=$((attempt + 1))
+    [ "$attempt" -lt 30 ] ||
+      fail "Grafana loaded datasource version ${loaded_plugin_version:-unavailable}, expected $expected_plugin_version"
+    sleep 1
+  done
+}
+
+wait_for_loaded_plugin 0.31.0
+(GRAFANA_PLUGINS_INIT_IMAGE=$legacy_plugin_image@$legacy_plugin_digest compose rm -f grafana-plugins-init)
+compose up -d
+wait_for_loaded_plugin "$initial_plugin_version"
+
+grafana_started_at=$(docker inspect --format '{{.State.StartedAt}}' "$(compose ps -q grafana)")
+compose up -d
+[ "$(docker inspect --format '{{.State.StartedAt}}' "$(compose ps -q grafana)")" = "$grafana_started_at" ] ||
+  fail 'running Compose again without an image change restarted Grafana'
 
 compose stop grafana >/dev/null
 curl --fail --silent --show-error --cacert "$TEST_CA_CERT" \

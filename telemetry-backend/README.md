@@ -19,7 +19,7 @@ Grafana is outside the ingest path. Stopping it does not interrupt telemetry del
 
 ## Prerequisites
 
-- Docker Engine 24+ with Compose v2.
+- Docker Engine 24+ with Compose v2.17 or later.
 - A machine with a public IP, a host name with an existing certificate, such as one signed by a corporate CA, or
   `localhost` for local testing with Caddy's internal CA.
 - Ports 80 and 443 open and unoccupied on a server. Local ports can be changed in `.env`.
@@ -133,16 +133,17 @@ On a host maintained by `update-backend.sh`, each update stages a new release di
 Keep the files outside the release directories and set an absolute path, such as
 `CADDY_CERTS_DIR=/etc/ai-agent-telemetry-backend/certs`; the updater carries `.env` to every new release.
 
-Backend backups include the configured certificate and private key. Store and transfer these backups as secrets.
-On a recovery host, the restore helper places the TLS files in a private directory alongside the release and
-updates the restored `.env` to use it. Install the issuing CA in the recovery host's trust store before restoring.
+Apply TLS configuration changes to the running Caddy service before taking a backup. Backend backups include the
+certificate and private key from the running stack. Store and transfer these backups as secrets. The restore helper
+places the TLS files in a private directory alongside the recovered release and updates its `.env`. Install the
+issuing CA in the recovery host's trust store before restoring.
 
 ### Grafana plugins
 
 `grafana-plugins-init` runs the image in `GRAFANA_PLUGINS_INIT_IMAGE`, by default
-`ghcr.io/netcracker/qubership-grafana-plugins-init` pinned by tag and digest in `docker-compose.yml`. On every start, it
-replaces the contents of the `grafana-plugins` volume with the VictoriaLogs datasource plugin from that image. Grafana
-mounts the volume read-only and does not download plugins. Compose restarts Grafana after an updated initializer completes.
+`ghcr.io/netcracker/qubership-grafana-plugins-init` pinned by tag and digest in `docker-compose.yml`. The initializer
+updates the VictoriaLogs datasource in the `grafana-plugins` volume, which Grafana mounts read-only. When the image
+reference changes, Compose recreates Grafana and waits for the initializer to finish before starting it.
 
 When the host cannot reach `ghcr.io`, set `GRAFANA_PLUGINS_INIT_IMAGE` to a mirror of the same image in a registry it
 can reach. Pin the digest, so every update stages the same plugin:

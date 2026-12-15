@@ -158,8 +158,10 @@ jq -e '.services.grafana.image | startswith("grafana/grafana:")' "$rendered" >/d
 jq -e '.services["grafana-plugins-init"].image |
   startswith("ghcr.io/netcracker/qubership-grafana-plugins-init:")' "$rendered" >/dev/null ||
   fail 'the Grafana plugin image must default to the public qubership-grafana-plugins-init image'
-jq -e '.services.grafana.depends_on["grafana-plugins-init"].condition == "service_completed_successfully"' \
-  "$rendered" >/dev/null || fail 'Grafana must start only after its plugins are installed'
+jq -e '.services as $services |
+  ($services.grafana.depends_on["grafana-plugins-init"] | .condition == "service_completed_successfully" and .restart) and
+  $services.grafana.labels["io.qubership.ai-agent-telemetry.grafana-plugins-image"] == $services["grafana-plugins-init"].image' \
+  "$rendered" >/dev/null || fail 'Grafana must start after plugin installation and reload when the initializer image changes'
 jq -e '.services["grafana-plugins-init"].restart == "no"' "$rendered" >/dev/null ||
   fail 'the Grafana plugin installer must run once per start'
 jq -e '.services["grafana-plugins-init"] | .network_mode == "none" and .read_only == true and
