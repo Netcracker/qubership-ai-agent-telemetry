@@ -338,6 +338,24 @@ sh "$script_dir/query-contract.sh"
 sh "$script_dir/metrics-query-contract.sh"
 sh "$script_dir/dashboard-contract.sh"
 
+# Change only the initializer image and check the version Grafana actually loaded.
+legacy_plugin_image=ghcr.io/netcracker/qubership-grafana-plugins-init:0.22.0
+legacy_plugin_digest=sha256:3e9e0cdb02e2e7c0ef911950414b1c68f205ef9eafe9bcc1ada89a09fc4a3cfe
+plugin_settings_url=$TEST_BASE_URL/grafana/api/plugins/victoriametrics-logs-datasource/settings
+initial_plugin_version=$(curl --fail --silent --show-error --cacert "$TEST_CA_CERT" --cookie "$cookie_jar" \
+  "$plugin_settings_url" | jq -er '.info.version')
+[ "$initial_plugin_version" != 0.31.0 ] || fail 'plugin upgrade fixture must use a different datasource version'
+GRAFANA_PLUGINS_INIT_IMAGE=$legacy_plugin_image@$legacy_plugin_digest compose up -d
+attempt=0
+while :; do
+  loaded_plugin_version=$(curl --fail --silent --cacert "$TEST_CA_CERT" --cookie "$cookie_jar" \
+    "$plugin_settings_url" | jq -r '.info.version')
+  [ "$loaded_plugin_version" = 0.31.0 ] && break
+  attempt=$((attempt + 1))
+  [ "$attempt" -lt 30 ] || fail "Grafana loaded datasource version ${loaded_plugin_version:-unavailable}, expected 0.31.0"
+  sleep 1
+done
+
 compose stop grafana >/dev/null
 curl --fail --silent --show-error --cacert "$TEST_CA_CERT" \
   --header "Authorization: Bearer $TEST_INGEST_TOKEN" \

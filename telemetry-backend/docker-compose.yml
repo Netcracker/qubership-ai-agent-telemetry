@@ -93,6 +93,7 @@ services:
     depends_on:
       grafana-plugins-init:
         condition: service_completed_successfully
+        restart: true
       victorialogs:
         condition: service_started
       victoriametrics:

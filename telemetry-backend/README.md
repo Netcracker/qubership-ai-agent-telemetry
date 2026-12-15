@@ -138,7 +138,7 @@ Keep the files outside the release directories and set an absolute path, such as
 `grafana-plugins-init` runs the image in `GRAFANA_PLUGINS_INIT_IMAGE`, by default
 `ghcr.io/netcracker/qubership-grafana-plugins-init` pinned by tag and digest in `docker-compose.yml`. On every start, it
 replaces the contents of the `grafana-plugins` volume with the VictoriaLogs datasource plugin from that image. Grafana
-mounts the volume read-only and does not download plugins.
+mounts the volume read-only and does not download plugins. Compose restarts Grafana after an updated initializer completes.
 
 When the host cannot reach `ghcr.io`, set `GRAFANA_PLUGINS_INIT_IMAGE` to a mirror of the same image in a registry it
 can reach. Pin the digest, so every update stages the same plugin:
