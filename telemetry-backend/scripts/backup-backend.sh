@@ -1309,12 +1309,46 @@ resolve_volume_name() {
   printf '%s\n' "${volume_names[0]}"
 }
 
+archive_caddy_tls() (
+  local backup_work_dir=$1 container environment tls certificate key extra source member
+  local index
+  local -a tls_paths members=(certificate.pem key.pem)
+
+  container=$(service_identity_container caddy) || return 1
+  environment=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$container") || return 1
+  tls=$(sed -n 's/^CADDY_TLS=//p' <<<"$environment") || return 1
+  IFS=$' \t' read -r certificate key extra <<<"$tls"
+  [ -n "$key" ] || return 0
+  [ -z "$extra" ] && [[ $tls != *$'\n'* ]] || {
+    maintenance_error 'CADDY_TLS must name exactly one certificate and one key'
+    return 1
+  }
+
+  umask 077
+  mkdir -m 700 -- "$backup_work_dir/caddy-tls" || return 1
+  tls_paths=("$certificate" "$key")
+  for index in "${!tls_paths[@]}"; do
+    source=${tls_paths[index]}
+    member=$backup_work_dir/caddy-tls/${members[index]}
+    [[ $source == /etc/caddy/certs/* ]] && [[ $source/ != */../* && $source/ != */./* ]] || {
+      maintenance_error 'Caddy certificate and key must be inside /etc/caddy/certs'
+      return 1
+    }
+    # shellcheck disable=SC2016 # The inner shell receives the container path as its argument.
+    if ! docker exec "$container" sh -ec 'test -f "$1"; cat -- "$1"' sh "$source" >"$member" ||
+      [ ! -s "$member" ]; then
+      maintenance_error "cannot back up Caddy TLS member: ${members[index]}"
+      return 1
+    fi
+  done
+)
+
 archive_source() {
   local backup_work_dir=$1 release_dir=${2:-$BACKEND_ROOT} member_list grep_status
 
   tar -C "$release_dir" -czf "$backup_work_dir/telemetry-backend-source.tar.gz" \
     --exclude=.env --exclude=./.env --exclude=.maintenance-transaction --exclude=./.maintenance-transaction \
-    --exclude='*.incomplete' . || return 1
+    --exclude=./certs --exclude='*.incomplete' . || return 1
   member_list=$(mktemp "$backup_work_dir/.source-members.XXXXXX") || return 1
   tar -tzf "$backup_work_dir/telemetry-backend-source.tar.gz" >"$member_list" || {
     rm -f -- "$member_list" || maintenance_error "cannot remove source archive member list: $member_list"
@@ -1369,13 +1403,21 @@ bundle_maintenance_library() {
   sync -f "$backup_work_dir/backup-backend.sh" || return 1
 }
 
+checksum_backup_members() {
+  local -a members=(backend.env backup-backend.sh telemetry-backend-source.tar.gz manifest.txt RESTORE.md restore-backend.sh)
+
+  if [ -d caddy-tls ]; then
+    members+=(caddy-tls/certificate.pem caddy-tls/key.pem)
+  fi
+  sha256sum "${members[@]}" "$@" >SHA256SUMS
+}
+
 write_static_checksums() {
   local backup_work_dir=$1
 
   (
     cd "$backup_work_dir" || exit 1
-    sha256sum backend.env backup-backend.sh telemetry-backend-source.tar.gz manifest.txt RESTORE.md restore-backend.sh \
-      >SHA256SUMS || exit 1
+    checksum_backup_members || exit 1
     sha256sum -c SHA256SUMS || exit 1
   ) || return 1
   sync -f "$backup_work_dir" || return 1
@@ -1477,6 +1519,33 @@ done < <(sed -n 's/^IMAGE=//p' manifest.txt)
 install -d -m 700 "$RELEASE_DIR"
 tar -xzf telemetry-backend-source.tar.gz -C "$RELEASE_DIR"
 install -m 600 backend.env "$RELEASE_DIR/.env"
+if [ -e caddy-tls ] || [ -L caddy-tls ]; then
+  [ -d caddy-tls ] && [ ! -L caddy-tls ] || {
+    restore_error 'backup Caddy TLS directory is unsafe'
+    exit 1
+  }
+  for tls_member in certificate key; do
+    tls_source="caddy-tls/$tls_member.pem"
+    [ -s "$tls_source" ] && [ -f "$tls_source" ] && [ ! -L "$tls_source" ] &&
+      grep -Eq "^[0-9a-f]{64}  caddy-tls/$tls_member[.]pem$" SHA256SUMS || {
+      restore_error "backup Caddy TLS member is missing, unsafe, or absent from SHA256SUMS: $tls_source"
+      exit 1
+    }
+  done
+  # The updater copies .env between sibling release directories. Keep this mount outside all releases.
+  tls_dir=".restored-tls-$release_id"
+  if ! mkdir -m 700 -- "$BACKEND_ROOT/$tls_dir"; then
+    restore_error "cannot create Caddy TLS directory: $BACKEND_ROOT/$tls_dir"
+    exit 1
+  fi
+  install -m 600 -- caddy-tls/certificate.pem "$BACKEND_ROOT/$tls_dir/certificate.pem"
+  install -m 600 -- caddy-tls/key.pem "$BACKEND_ROOT/$tls_dir/key.pem"
+  {
+    printf '\nCADDY_CERTS_DIR=../%s\n' "$tls_dir"
+    printf 'CADDY_TLS="/etc/caddy/certs/certificate.pem /etc/caddy/certs/key.pem"\n'
+  } >>"$RELEASE_DIR/.env"
+  unset CADDY_CERTS_DIR CADDY_TLS
+fi
 install -D -m 700 "$BACKUP_DIR/backup-backend.sh" "$RELEASE_DIR/scripts/backup-backend.sh"
 [ -f "$RELEASE_DIR/docker-compose.yml" ] && [ -f "$RELEASE_DIR/.maintenance-compose.yml" ] || {
   restore_error 'restored source is missing required maintenance files'
@@ -1619,7 +1688,12 @@ sha256sum -c SHA256SUMS
 
 The helper refuses to overwrite an existing release directory or Docker volume. If recovery stops before completion,
 inspect the printed error, remove only the incomplete release and newly created volumes after confirming their exact
-names, and rerun the helper. It restores `backend.env` as `.env` with mode `0600`; no credentials are printed.
+names, and rerun the helper. It restores `backend.env` as `.env` with mode `0600`.
+
+If the backup includes a supplied Caddy certificate and private key, the helper restores both into a new
+`.restored-tls-<release-id>` directory next to the release. It updates `.env` to point to that directory. The helper
+refuses to overwrite a TLS directory from an earlier restore. If you retry, first confirm and remove the incomplete
+restore's TLS directory. Keep the backup private and install the issuing CA in the recovery host's trust store.
 EOF
 }
 
@@ -1899,6 +1973,7 @@ backup_main() {
   install -d -m 700 "$backup_work_dir/volumes" || return 1
   chmod 700 "$backup_work_dir" || return 1
   install -m 600 "$ENV_FILE" "$backup_work_dir/backend.env" || return 1
+  archive_caddy_tls "$backup_work_dir" || return 1
   archive_source "$backup_work_dir" "$release_dir" || return 1
   created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
   compose_version=$(docker compose version --short) || return 1
@@ -2011,8 +2086,7 @@ backup_main() {
   if [ "$failed" -eq 0 ]; then
     (
       cd "$backup_work_dir" || exit 1
-      sha256sum backend.env backup-backend.sh telemetry-backend-source.tar.gz manifest.txt RESTORE.md restore-backend.sh \
-        volumes/*.tar.gz >SHA256SUMS || exit 1
+      checksum_backup_members volumes/*.tar.gz || exit 1
       if [ "${TELEMETRY_MAINTENANCE_TEST_MODE:-}" = 1 ] &&
         [ "${TELEMETRY_TEST_CORRUPT_BACKUP_CHECKSUM:-}" = 1 ]; then
         printf 'corrupt\n' >>backend.env || exit 1
