@@ -133,6 +133,10 @@ On a host maintained by `update-backend.sh`, each update stages a new release di
 Keep the files outside the release directories and set an absolute path, such as
 `CADDY_CERTS_DIR=/etc/ai-agent-telemetry-backend/certs`; the updater carries `.env` to every new release.
 
+Backend backups include the configured certificate and private key. Store and transfer these backups as secrets.
+On a recovery host, the restore helper places the TLS files in a private directory alongside the release and
+updates the restored `.env` to use it. Install the issuing CA in the recovery host's trust store before restoring.
+
 ### Grafana plugins
 
 `grafana-plugins-init` runs the image in `GRAFANA_PLUGINS_INIT_IMAGE`, by default

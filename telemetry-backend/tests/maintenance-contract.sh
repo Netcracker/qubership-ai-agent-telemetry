@@ -329,7 +329,7 @@ EOF
 # Restores a release that runs Grafana from a registry image and installs its plugins with the one-shot service.
 run_restore_portability_one_shot_case() {
   local sandbox backup_dir source_dir release_dir project registry_reference registry_id logical volume_source
-  local running_id service state
+  local caddy_reference caddy_id cert_dir invalid_backup https_address response running_id service state
   local -a containers
 
   sandbox=$(mktemp -d /tmp/telemetry-restore-one-shot.XXXXXX)
@@ -340,9 +340,35 @@ run_restore_portability_one_shot_case() {
   release_dir=$sandbox/backend/restored
   mkdir -p "$backup_dir/volumes" "$source_dir" "$sandbox/volume-source"
   cp "$backend_dir/.env.example" "$backup_dir/backend.env"
-  cat >"$source_dir/docker-compose.yml" <<EOF
+  cert_dir=$sandbox/external-certs
+  install -d -m 700 "$cert_dir/nested"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
+    -out "$cert_dir/nested/server.crt" -keyout "$cert_dir/server.key" 2>"$sandbox/openssl.log" ||
+    fail 'could not generate the TLS fixture certificate'
+  install -m 600 "$cert_dir/nested/server.crt" "$sandbox/expected.crt"
+  {
+    printf 'CADDY_CERTS_DIR=%s\n' "$cert_dir"
+    printf 'CADDY_TLS="/etc/caddy/certs/nested/server.crt /etc/caddy/certs/server.key"\n'
+  } >>"$backup_dir/backend.env"
+  cat >"$source_dir/Caddyfile" <<'EOF'
+{
+  auto_https disable_redirects
+}
+https://localhost {
+  tls {$CADDY_TLS}
+  respond "restored TLS"
+}
+EOF
+  cat >"$source_dir/docker-compose.yml" <<'EOF'
 services:
-  caddy: {image: alpine:3.20, command: ["sh", "-c", "while :; do sleep 3600; done"]}
+  caddy:
+    image: caddy:2
+    environment: ["CADDY_TLS=${CADDY_TLS}"]
+    ports: ["127.0.0.1::443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${CADDY_CERTS_DIR}:/etc/caddy/certs:ro
+      - caddy-data:/data
   collector: {image: alpine:3.20, command: ["sh", "-c", "while :; do sleep 3600; done"]}
   grafana-plugins-init:
     image: alpine:3.20
@@ -357,6 +383,7 @@ services:
   victorialogs: {image: alpine:3.20, command: ["sh", "-c", "while :; do sleep 3600; done"]}
   victoriametrics: {image: alpine:3.20, command: ["sh", "-c", "while :; do sleep 3600; done"]}
 volumes:
+  caddy-data: {}
   grafana-plugins: {}
 EOF
   printf '%s\n' 'services: {}' >"$source_dir/.maintenance-compose.yml"
@@ -365,9 +392,13 @@ EOF
   docker pull docker.io/library/alpine:3.20 >/dev/null
   registry_reference=$(docker image inspect --format '{{index .RepoDigests 0}}' docker.io/library/alpine:3.20)
   registry_id=$(docker image inspect --format '{{.Id}}' "$registry_reference")
+  docker pull docker.io/library/caddy:2 >/dev/null
+  caddy_reference=$(docker image inspect --format '{{index .RepoDigests 0}}' docker.io/library/caddy:2)
+  caddy_id=$(docker image inspect --format '{{.Id}}' "$caddy_reference")
   {
     printf 'PROJECT_NAME=%s\n' "$project"
-    for service in caddy collector grafana victorialogs victoriametrics grafana-plugins-init; do
+    printf 'IMAGE=caddy|%s|%s\n' "$caddy_reference" "$caddy_id"
+    for service in collector grafana victorialogs victoriametrics grafana-plugins-init; do
       printf 'IMAGE=%s|%s|%s\n' "$service" "$registry_reference" "$registry_id"
     done
     for logical in caddy-data grafana-plugins; do
@@ -386,18 +417,46 @@ EOF
     write_restore_instructions "$backup_dir"
     bundle_maintenance_library "$backup_dir"
   )
+  printf 'unrelated TLS file\n' >"$cert_dir/unrelated.pem"
+  cp "$backup_dir/backend.env" "$source_dir/.env"
+  docker compose -p "$project" -f "$source_dir/docker-compose.yml" up -d caddy
   (
+    # shellcheck disable=SC1090,SC1091 # Run the production backup logic against the fixture's live Caddy container.
+    TELEMETRY_SOURCE_ONLY=1 source "$backup_script"
+    PROJECT_NAME=$project archive_caddy_tls "$backup_dir"
     cd "$backup_dir"
-    sha256sum backend.env backup-backend.sh telemetry-backend-source.tar.gz manifest.txt RESTORE.md restore-backend.sh \
-      volumes/*.tar.gz >SHA256SUMS
+    checksum_backup_members volumes/*.tar.gz
   )
+  docker compose -p "$project" -f "$source_dir/docker-compose.yml" down -v
+  [ "$(stat -c '%a' "$backup_dir/caddy-tls")" = 700 ] &&
+    [ "$(stat -c '%a' "$backup_dir/caddy-tls/certificate.pem")" = 600 ] &&
+    [ "$(stat -c '%a' "$backup_dir/caddy-tls/key.pem")" = 600 ] ||
+    fail 'backed-up TLS material is not private'
+  cmp -s "$backup_dir/caddy-tls/certificate.pem" "$cert_dir/nested/server.crt" &&
+    cmp -s "$backup_dir/caddy-tls/key.pem" "$cert_dir/server.key" &&
+    [ ! -e "$backup_dir/caddy-tls/unrelated.pem" ] ||
+    fail 'backup did not capture exactly the configured TLS pair'
+  mv "$cert_dir" "$sandbox/source-certs-unavailable"
+  invalid_backup=$sandbox/invalid-tls-backup
+  cp -a "$backup_dir" "$invalid_backup"
+  printf 'corrupted fixture\n' >>"$invalid_backup/caddy-tls/key.pem"
+  assert_fails_with 'caddy-tls/key.pem: FAILED' "$invalid_backup/restore-backend.sh" "$invalid_backup" \
+    "$sandbox/backend/restored-invalid"
 
   TELEMETRY_MAINTENANCE_TEST_MODE=1 TELEMETRY_TEST_BACKEND_ROOT="$sandbox/backend" \
     TELEMETRY_TEST_BACKUP_ROOT="$sandbox" TELEMETRY_TEST_PROJECT_NAME="$project" \
     TELEMETRY_TEST_SKIP_REMOTE_PROBES=1 TELEMETRY_TEST_HEALTH_ATTEMPTS=5 TELEMETRY_TEST_STABILITY_SECONDS=0 \
     "$backup_dir/restore-backend.sh" "$backup_dir" "$release_dir" >/dev/null ||
     fail 'portability restore of a one-shot plugin release failed'
-  for service in caddy collector grafana victorialogs victoriametrics; do
+  https_address=$(docker compose --project-name "$project" --project-directory "$release_dir" \
+    --env-file "$release_dir/.env" -f "$release_dir/docker-compose.yml" port caddy 443)
+  response=$(curl --fail --silent --show-error --retry 5 --retry-connrefused --retry-delay 1 \
+    --cacert "$sandbox/expected.crt" "https://localhost:${https_address##*:}/")
+  [ "$response" = 'restored TLS' ] || fail 'restored Caddy did not serve HTTPS with the backed-up certificate'
+  [ "$(stat -c '%a' "$sandbox/backend/.restored-tls-restored")" = 700 ] &&
+    [ "$(stat -c '%a' "$sandbox/backend/.restored-tls-restored/key.pem")" = 600 ] ||
+    fail 'restored TLS material is not private'
+  for service in collector grafana victorialogs victoriametrics; do
     mapfile -t containers < <(docker ps -q --filter "label=com.docker.compose.project=$project" \
       --filter "label=com.docker.compose.service=$service")
     [ "${#containers[@]}" -eq 1 ] || fail "one-shot portability restore did not start one $service container"
