@@ -1,0 +1,6 @@
+name: ai-agent-telemetry-codex
+version: 1.0.0
+description: Repository-scoped ai-agent-telemetry hooks for codex.
+author: Netcracker
+targets:
+  - codex

@@ -2,17 +2,21 @@ name: Validate Renovate Config
 
 on:
   push:
+    branches:
+      - main
     paths:
       - renovate.json
+      - .github/scripts/test-renovate-automerge.mjs
+      - .github/scripts/test-renovate-go-minimum.mjs
       - .github/workflows/renovate-config-lint.yaml
   pull_request:
     paths:
       - renovate.json
+      - .github/scripts/test-renovate-automerge.mjs
+      - .github/scripts/test-renovate-go-minimum.mjs
       - .github/workflows/renovate-config-lint.yaml
   schedule:
-    # Choose one stable Monday slot in 06:00-10:59 UTC for this repository.
-    # Avoid reusing this example unchanged across repositories.
-    - cron: "17 8 * * 1"
+    - cron: "18 9 * * 1"
   workflow_dispatch: {}
 
 permissions: {}
@@ -39,6 +43,16 @@ jobs:
         uses: netcracker/qubership-workflow-hub/actions/renovate-validate@4db2f6be38c74391f8206c813febc187f2b7afeb # v3.3.0
         env:
           GITHUB_COM_TOKEN: ${{ github.token }}
+
+      - name: Test minimum Go version policy
+        env:
+          GITHUB_COM_TOKEN: ${{ github.token }}
+        run: node .github/scripts/test-renovate-go-minimum.mjs
+
+      - name: Test Renovate automerge policy
+        env:
+          GITHUB_COM_TOKEN: ${{ github.token }}
+        run: node .github/scripts/test-renovate-automerge.mjs
 
   lookup-renovate-dependencies:
     # Set the Actions variable RENOVATE_HEALTH_CHECK to false when this

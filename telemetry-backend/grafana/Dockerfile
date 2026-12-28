@@ -1,7 +1,7 @@
-FROM grafana/grafana:13.1.3@sha256:ab5cb380e3ff3172d6c8bd2e7cfd31cce977d2881b260e1f5bc089bf0b759b43
+FROM grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
 
 USER root
 # renovate: datasource=custom.grafana-plugins depName=victoriametrics-logs-datasource versioning=semver
-ARG VICTORIALOGS_DATASOURCE_VERSION=0.31.0
+ARG VICTORIALOGS_DATASOURCE_VERSION=0.36.1
 RUN grafana cli plugins install victoriametrics-logs-datasource "${VICTORIALOGS_DATASOURCE_VERSION}"
 USER grafana

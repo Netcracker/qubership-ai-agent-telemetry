@@ -79,10 +79,17 @@ each hook as `installed`, `missing`, or `invalid`; `selftest` proves collector d
 must be fully restarted after hook changes. The CLI does not modify private harness trust state.
 Users inspect and approve the telemetry command when prompted.
 
-The `agent-packages/ai-agent-telemetry` APM hook package remains as a compatibility surface for existing
-repository-local consumers. Automatic cleanup removes only its global dependency when possible; it does not remove
-the package from project manifests. New setups use the machine-wide hooks installed with the CLI. A parity test keeps
-the package's command strings aligned with the CLI.
+The APM hook packages remain as a compatibility surface for existing repository-local consumers. Automatic cleanup
+removes only the global dependency on `agent-packages/ai-agent-telemetry` when possible; it does not edit project
+manifests. New setups use the machine-wide hooks installed with the CLI. A parity test keeps the
+packages' command strings aligned with the CLI.
+
+APM 0.36 stopped routing hook files by file name, so a package holding the hooks of all three harnesses no longer
+installs for any target. The hooks moved to one package per harness, `ai-agent-telemetry-claude`,
+`ai-agent-telemetry-codex`, and `ai-agent-telemetry-cursor`, each declaring its own `targets:`.
+`agent-packages/ai-agent-telemetry` keeps its path and depends on the three, so an existing repository-local dependency
+on it keeps working. The packages need apm-cli 0.27.0 or later, which skips a dependency whose `targets:` excludes the
+active target; 0.26.0 writes the hooks of every harness into each target.
 
 This ADR supersedes the APM-first installation assumptions in earlier design and decision records.
 Those historical records remain unchanged because they document the constraints that led here.

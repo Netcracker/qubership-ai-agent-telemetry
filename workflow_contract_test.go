@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestInstallerDocumentationWorkflowContract(t *testing.T) {
@@ -17,7 +19,7 @@ func TestInstallerDocumentationWorkflowContract(t *testing.T) {
 		"docs/agent-integration.md",
 		"docs/release.md",
 		"docs/manual-uninstall.md",
-		"agent-packages/ai-agent-telemetry/README.md",
+		"agent-packages/README.md",
 		"agent-packages/ai-agent-telemetry-configure/README.md",
 		"telemetry-backend/native-otlp-onboarding.md",
 	}
@@ -166,13 +168,56 @@ func TestWindowsLifecycleBootstrapCallsUseCheckedChildProcesses(t *testing.T) {
 	}
 }
 
-func TestSuperLinterExcludesSuperpowersArtifacts(t *testing.T) {
-	data, err := os.ReadFile(".github/workflows/super-linter.yaml")
+func TestSuperLinterPreservesCommonConfigurationAndExcludesGeneratedArtifacts(t *testing.T) {
+	if _, err := os.Stat(".github/super-linter.env"); !os.IsNotExist(err) {
+		t.Fatal("local super-linter.env overrides the common Netcracker configuration")
+	}
+
+	workflowData, err := os.ReadFile(".github/workflows/super-linter.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "FILTER_REGEX_EXCLUDE: '(^|/)docs/superpowers/'") {
-		t.Fatal("super-linter must exclude generated Superpowers artifacts")
+	for _, path := range []string{"docs/superpowers/", ".agents/", ".claude/", ".codex/", ".cursor/"} {
+		if !strings.Contains(string(workflowData), path) {
+			t.Errorf("super-linter exclusion must cover %s", path)
+		}
+	}
+}
+
+func TestGoBuildRetainsCoverageArtifact(t *testing.T) {
+	data, err := os.ReadFile(".github/workflows/go-build.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Run  string         `yaml:"run"`
+				Uses string         `yaml:"uses"`
+				With map[string]any `yaml:"with"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(data, &workflow); err != nil {
+		t.Fatal(err)
+	}
+
+	coverageGenerated := false
+	coverageRetained := false
+	for _, step := range workflow.Jobs["build"].Steps {
+		if strings.Contains(step.Run, "go test ./...") && strings.Contains(step.Run, "-coverprofile=coverage.out") {
+			coverageGenerated = true
+		}
+		if strings.HasPrefix(step.Uses, "actions/upload-artifact@") &&
+			step.With["path"] == "coverage.out" && step.With["if-no-files-found"] == "error" {
+			coverageRetained = true
+		}
+	}
+	if !coverageGenerated {
+		t.Error("Go build must generate coverage.out")
+	}
+	if !coverageRetained {
+		t.Error("Go build must retain coverage.out as an artifact")
 	}
 }
 
@@ -190,7 +235,9 @@ func TestPathFiltersCoverWorkflowInputs(t *testing.T) {
 				"go.mod",
 				"go.sum",
 				"testdata/**",
-				"agent-packages/ai-agent-telemetry/.apm/hooks/**",
+				"agent-packages/ai-agent-telemetry-*/.apm/hooks/**",
+				"agent-packages/ai-agent-telemetry-*/apm.yml",
+				"agent-packages/ai-agent-telemetry/**",
 				"agent-packages/ai-agent-telemetry-configure/.apm/skills/ai-agent-telemetry-configure/references/codex-sandbox.md",
 				".github/workflows/go-build.yaml",
 				".github/workflows/bootstrap-tests.yaml",
@@ -289,13 +336,50 @@ func TestCIGates(t *testing.T) {
 		{name: "relevant jobs succeeded", changesResult: "success", runTests: "true", jobResults: "success success", wantSuccess: true},
 		{name: "irrelevant jobs skipped", changesResult: "success", runTests: "false", jobResults: "skipped skipped", wantSuccess: true},
 		{name: "change detection failed", changesResult: "failure", runTests: "true", jobResults: "success success"},
+		{name: "irrelevant detection failed", changesResult: "failure", runTests: "false", jobResults: "skipped skipped"},
+		{name: "change detection cancelled", changesResult: "cancelled", runTests: "false", jobResults: "skipped skipped"},
+		{name: "change detection skipped", changesResult: "skipped", runTests: "false", jobResults: "skipped skipped"},
 		{name: "relevant job skipped", changesResult: "success", runTests: "true", jobResults: "success skipped"},
 		{name: "relevant job cancelled", changesResult: "success", runTests: "true", jobResults: "success cancelled"},
-		{name: "irrelevant job ran", changesResult: "success", runTests: "false", jobResults: "skipped success"},
+		{name: "irrelevant job ran", changesResult: "success", runTests: "false", jobResults: "skipped success", wantSuccess: true},
+		{name: "missing output requires validation", changesResult: "success", jobResults: "skipped skipped"},
+		{name: "missing output with successful validation", changesResult: "success", jobResults: "success success", wantSuccess: true},
+		{name: "unknown output requires validation", changesResult: "success", runTests: "unknown", jobResults: "skipped skipped"},
+		{name: "unknown output with successful validation", changesResult: "success", runTests: "unknown", jobResults: "success success", wantSuccess: true},
 	}
 
 	for _, workflow := range workflows {
 		t.Run(workflow, func(t *testing.T) {
+			data, err := os.ReadFile(workflow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var definition struct {
+				On   map[string]yaml.Node `yaml:"on"`
+				Jobs map[string]struct {
+					If  string            `yaml:"if"`
+					Env map[string]string `yaml:"env"`
+				} `yaml:"jobs"`
+			}
+			if err := yaml.Unmarshal(data, &definition); err != nil {
+				t.Fatal(err)
+			}
+			binding := definition.Jobs["ci-gate"].Env["RUN_TESTS"]
+			if !regexp.MustCompile(`^\$\{\{ needs\.changes\.outputs\.[a-z]+ \}\}$`).MatchString(binding) {
+				t.Errorf("RUN_TESTS must preserve the detector output, got %q", binding)
+			}
+			trigger, ok := definition.On["pull_request"]
+			if !ok {
+				t.Error("the gate workflow must run on pull requests")
+			}
+			for index := 0; index < len(trigger.Content); index += 2 {
+				if trigger.Content[index].Value != "types" {
+					t.Error("the gate workflow must not filter pull requests by branch or path")
+				}
+			}
+			if !strings.Contains(definition.Jobs["ci-gate"].If, "always()") {
+				t.Error("the gate must run even when dependencies fail or are skipped")
+			}
 			script, singularResult, err := workflowGateScript(workflow)
 			if err != nil {
 				t.Fatal(err)

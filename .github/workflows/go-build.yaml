@@ -43,10 +43,14 @@ jobs:
           filters: |
             go:
               - '*.go'
+              - '*.mjs'
+              - 'Makefile'
               - 'go.mod'
               - 'go.sum'
               - 'testdata/**'
-              - 'agent-packages/ai-agent-telemetry/.apm/hooks/**'
+              - 'agent-packages/ai-agent-telemetry-*/.apm/hooks/**'
+              - 'agent-packages/ai-agent-telemetry-*/apm.yml'
+              - 'agent-packages/ai-agent-telemetry/**'
               - 'agent-packages/ai-agent-telemetry-configure/.apm/skills/ai-agent-telemetry-configure/references/codex-sandbox.md'
               - '.github/workflows/go-build.yaml'
               - '.github/workflows/bootstrap-tests.yaml'
@@ -68,15 +72,15 @@ jobs:
           persist-credentials: false
 
       - name: "Set up Go"
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
 
       - name: "Lint"
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
-          version: v2.13.1
+          version: v2.16.0
           args: --timeout=10m
 
       - name: "Check formatting"
@@ -94,8 +98,18 @@ jobs:
       - name: "Build"
         run: go build -v ./...
 
+      - name: "Test OpenCode plugin"
+        run: node --test opencode_plugin_test.mjs
+
       - name: "Test"
-        run: go test ./...
+        run: go test ./... -coverprofile=coverage.out
+
+      - name: "Upload coverage"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-coverage
+          path: coverage.out
+          if-no-files-found: error
 
   hook-platform-tests:
     name: "Go suite (${{ matrix.os }})"
@@ -116,7 +130,7 @@ jobs:
           persist-credentials: false
 
       - name: "Set up Go"
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
@@ -152,17 +166,11 @@ jobs:
           fi
 
           read -r -a results <<<"$JOB_RESULTS"
-          expected_result=skipped
-          if [ "$RUN_TESTS" = 'true' ]; then
-            expected_result=success
-          elif [ "$RUN_TESTS" != 'false' ]; then
-            echo "Go change detection returned $RUN_TESTS" >&2
-            exit 1
+          if [ "$RUN_TESTS" != 'false' ]; then
+            for result in "${results[@]}"; do
+              if [ "$result" != 'success' ]; then
+                echo "Expected success, got $result" >&2
+                exit 1
+              fi
+            done
           fi
-
-          for result in "${results[@]}"; do
-            if [ "$result" != "$expected_result" ]; then
-              echo "Expected $expected_result, got $result" >&2
-              exit 1
-            fi
-          done

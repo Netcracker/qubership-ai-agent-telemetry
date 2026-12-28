@@ -1,6 +1,6 @@
 # ai-agent-telemetry
 
-Records skill runs, command invocations, and MCP tool executions in Claude Code, Cline, Codex, and Cursor sessions.
+Records skill runs, command invocations, and MCP tool executions in Claude Code, Cline, Codex, Cursor, and OpenCode sessions.
 It sends the events to an OpenTelemetry collector. Collection is bounded by the installed hook and the machine
 collection policy. The default repository policy records repositories in the Netcracker GitHub organization and on
 hosts whose name contains `netcracker`; optional path rules can authorize additional local workspaces.
@@ -8,7 +8,7 @@ hosts whose name contains `netcracker`; optional path rules can authorize additi
 ## TL;DR
 
 Run the installer once. It installs the CLI, saves the collector settings, and configures hooks for Claude Code, Cline,
-Codex, and Cursor. Preflight prompts for missing collector settings.
+Codex, Cursor, and OpenCode. Preflight prompts for missing collector settings.
 
 macOS, Linux, and WSL:
 
@@ -32,6 +32,10 @@ If the collector uses a private CA, add it before `selftest` with
 4. If installation changed the Codex hook definition and hash, fully restart Codex. If prompted, inspect and approve
    `ai-agent-telemetry ingest --agent=codex`.
 
+For OpenCode 2.x, reload the server location after installation and verify a real skill or MCP event. OpenChamber
+uses the same server plugin; install telemetry on the OpenCode host. If installation added the CLI directory to
+`PATH`, fully restart the OpenCode server so the plugin can find the executable.
+
 See [Installation](#installation) for configuration options, hook repair, and verification details.
 
 The lifecycle manages only telemetry. See the [lifecycle installer guide](docs/lifecycle-installer.md) for hook
@@ -54,7 +58,7 @@ native event where available and a session transcript otherwise. See
 never blocks the agent.
 
 The installer puts the CLI on `PATH`, saves the machine settings, and registers hooks for all
-four harnesses. Each hook calls the same bare command (`ai-agent-telemetry`) on every supported
+five harnesses. Each hook calls the same bare command (`ai-agent-telemetry`) on every supported
 OS. For the CLI internals and file layout, see [the ai-agent-telemetry CLI](docs/cli.md).
 
 ## Data
@@ -62,7 +66,7 @@ OS. For the CLI internals and file layout, see [the ai-agent-telemetry CLI](docs
 Each OpenTelemetry log record has an event name as its body and these common log attributes:
 
 - `event.id` — a time-sortable event identifier that stays unchanged across delivery retries.
-- `agent`: the harness (`claude`, `cline`, `codex`, or `cursor`).
+- `agent`: the harness (`claude`, `cline`, `codex`, `cursor`, or `opencode`).
 - `session.id` — the agent's session identifier.
 - `repo.remote` — the normalized git remote identity. The only repository label.
 
@@ -177,21 +181,59 @@ Have the collector endpoint, an optional CA certificate, and an optional access 
 
 The bootstrap downloads and verifies the correct release, then runs `ai-agent-telemetry install`. The lifecycle
 installs the managed CLI in `~/.local/bin`, adds the directory to the user `PATH` when needed, saves the collector
-settings, and registers hooks for every supported harness.
+settings, and registers hooks for all five supported harnesses. No harness selection is needed.
+On the first installation, enter the collector endpoint and optional token when prompted; both are saved.
 
-macOS, Linux, and WSL:
-
-```sh
-curl -fsSL https://github.com/Netcracker/qubership-ai-agent-telemetry/releases/latest/download/install.sh | sh
-```
-
-Native Windows PowerShell:
+#### Windows (PowerShell)
 
 ```powershell
 powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-RestMethod 'https://github.com/Netcracker/qubership-ai-agent-telemetry/releases/latest/download/install.ps1')))"
 ```
 
-Select a harness subset with `--harnesses`. Omitting the option selects Claude Code, Cline, Codex, and Cursor:
+Either fully close and reopen the terminal, or refresh `PATH` in the current PowerShell session:
+
+```powershell
+$env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
+```
+
+Restart any running Windows agent hosts so they inherit the updated `PATH`, including OpenCode and OpenChamber.
+
+#### Windows + WSL (Bash)
+
+Run inside the same WSL distribution as the OpenCode server:
+
+```sh
+curl -fsSL https://github.com/Netcracker/qubership-ai-agent-telemetry/releases/latest/download/install.sh | sh
+```
+
+Run `command -v ai-agent-telemetry` in the WSL shell you use to launch OpenCode, including after reopening the
+terminal. If the command prints no path, refresh `PATH` in that shell and check again.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+command -v ai-agent-telemetry
+```
+
+If you start OpenCode directly, restart the server from the shell where the check succeeded.
+If OpenChamber starts the server, restart its backend from that shell or configure the backend launcher to include
+the CLI directory in `PATH`. In the tested OpenChamber setup, the backend runs in the same WSL distribution and the
+browser runs on Windows.
+The same shell installer and `PATH` refresh command also apply to macOS and Linux.
+
+#### Reuse the saved settings
+
+Subsequent `configure` commands reuse the saved endpoint. Passing `--repo-allow '*'` replaces the saved repository
+allowlist with a single `*`. That allows supported events from any repository and from sessions outside Git repositories.
+
+```sh
+ai-agent-telemetry configure --repo-allow '*'
+```
+
+`configure` asks for the token again. Press Enter to keep the saved token. It refreshes all supported hooks by default.
+Continue with [Verify registration and delivery](#2-verify-registration-and-delivery).
+
+For a custom harness subset, use `--harnesses`. Omitting the option selects Claude Code, Cline, Codex, Cursor,
+and OpenCode:
 
 ```sh
 curl -fsSL https://github.com/Netcracker/qubership-ai-agent-telemetry/releases/latest/download/install.sh \
@@ -360,7 +402,7 @@ must remove it through APM before it installs native hooks. A missing APM execut
 manifest, or a failed removal stops the migration. The error prints the recovery command and
 `ai-agent-telemetry update` retry.
 
-Migration reads only the global APM manifest. It does not edit project manifests. Existing repositories that consume
-the `ai-agent-telemetry` APM hook package may keep using it while they migrate. The compatibility package remains
-available for those repository-local consumers, while the machine-wide setup above is the default for new
+Migration reads only the global APM manifest. It does not edit project manifests. Repositories that install the
+hooks through APM may keep doing so while they migrate, through `ai-agent-telemetry` or the per-harness packages it
+depends on (see [the hook packages](agent-packages/README.md)). The machine-wide setup above is the default for new
 installations.
