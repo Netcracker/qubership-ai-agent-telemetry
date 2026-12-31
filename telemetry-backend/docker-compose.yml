@@ -42,7 +42,7 @@ services:
 
   # Copies the Grafana plugins this backend needs from the plugin image into grafana-plugins, then exits.
   grafana-plugins-init:
-    image: &grafana-plugins-image ${GRAFANA_PLUGINS_INIT_IMAGE:-ghcr.io/netcracker/qubership-grafana-plugins-init:0.23.0@sha256:8c2836dae2c87b222011fda0bc22b39b388b28286b38caa1b4349c91b3c36e11}
+    image: &grafana-plugins-image ${GRAFANA_PLUGINS_INIT_IMAGE:-ghcr.io/netcracker/qubership-grafana-plugins-init:main@sha256:a4915b4ff88045dfa22fd69d4d03c722123274ac95e5770fc4f2686dc8d9fc3f}
     # The image's default user cannot write to a new, root-owned volume. No capabilities are needed to write there as
     # its owner.
     user: "0:0"
@@ -102,7 +102,6 @@ services:
     depends_on:
       grafana-plugins-init:
         condition: service_completed_successfully
-        restart: true
       victorialogs:
         condition: service_started
       victoriametrics:

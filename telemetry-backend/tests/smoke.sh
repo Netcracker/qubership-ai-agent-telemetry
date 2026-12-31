@@ -342,7 +342,7 @@ sh "$script_dir/dashboard-contract.sh"
 legacy_plugin_image=ghcr.io/netcracker/qubership-grafana-plugins-init:0.22.0
 legacy_plugin_digest=sha256:3e9e0cdb02e2e7c0ef911950414b1c68f205ef9eafe9bcc1ada89a09fc4a3cfe
 plugin_settings_url=$TEST_BASE_URL/grafana/api/plugins/victoriametrics-logs-datasource/settings
-default_plugin_version=0.34.0
+default_plugin_version=0.36.1
 initial_plugin_version=$(curl --fail --silent --show-error --cacert "$TEST_CA_CERT" --cookie "$cookie_jar" \
   "$plugin_settings_url" | jq -er '.info.version')
 [ "$initial_plugin_version" = "$default_plugin_version" ] ||

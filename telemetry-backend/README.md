@@ -19,7 +19,7 @@ Grafana is outside the ingest path. Stopping it does not interrupt telemetry del
 
 ## Prerequisites
 
-- Docker Engine 24+ with Compose v2.17 or later.
+- Docker Engine 24+ with Compose v2.
 - A machine with a public IP, a host name with an existing certificate, such as one signed by a corporate CA, or
   `localhost` for local testing with Caddy's internal CA.
 - Ports 80 and 443 open and unoccupied on a server. Local ports can be changed in `.env`.
@@ -143,7 +143,8 @@ issuing CA in the recovery host's trust store before restoring.
 `grafana-plugins-init` runs the image in `GRAFANA_PLUGINS_INIT_IMAGE`, by default
 `ghcr.io/netcracker/qubership-grafana-plugins-init` pinned by tag and digest in `docker-compose.yml`. The initializer
 updates the VictoriaLogs datasource in the `grafana-plugins` volume, which Grafana mounts read-only. When the image
-reference changes, Compose recreates Grafana and waits for the initializer to finish before starting it.
+reference changes, Compose recreates Grafana and waits for the initializer to finish before starting it. Compose 2.16 can also recreate
+Grafana when you repeat `docker compose up -d` with the same image reference.
 
 When the host cannot reach `ghcr.io`, set `GRAFANA_PLUGINS_INIT_IMAGE` to a mirror of the same image in a registry it
 can reach. Pin the digest, so every update stages the same plugin:

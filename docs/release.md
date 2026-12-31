@@ -81,7 +81,8 @@ directory.
 Install the release asset directly when the host does not have an active backend release. The updater requires an
 existing `/opt/ai-agent-telemetry-backend/latest` link and is only for subsequent updates.
 
-Run these commands as `root`, replacing `vX.Y.Z` with the verified release tag:
+Run `docker compose version` and verify that Compose v2 is installed. Run these commands as `root`, replacing
+`vX.Y.Z` with the verified release tag:
 
 ```bash
 release_id=vX.Y.Z
@@ -99,13 +100,13 @@ curl -fsSLo /tmp/SHA256SUMS "$release_url/SHA256SUMS"
 tar -xzf /tmp/ai-agent-telemetry-backend.tar.gz -C "$release_dir"
 install -m 0600 "$release_dir/.env.example" "$release_dir/.env"
 vi "$release_dir/.env"
-ln -s "$release_id" "$backend_root/.latest.tmp"
-mv -Tf -- "$backend_root/.latest.tmp" "$backend_root/latest"
 docker compose --project-name ai-agent-telemetry-backend \
   --project-directory "$release_dir" \
   --env-file "$release_dir/.env" \
   -f "$release_dir/docker-compose.yml" \
-  up -d
+  up -d &&
+  ln -s "$release_id" "$backend_root/.latest.tmp" &&
+  mv -Tf -- "$backend_root/.latest.tmp" "$backend_root/latest"
 docker compose --project-name ai-agent-telemetry-backend \
   --project-directory "$release_dir" \
   --env-file "$release_dir/.env" \
@@ -123,7 +124,7 @@ update stages a new release directory and copies only `.env` into it.
 
 ## Backend updater bootstrap
 
-Before updating, run `docker compose version` and check that the backend host uses Compose v2.17 or later.
+Before updating, run `docker compose version` and check that the backend host uses Compose v2.
 Download and verify both standalone maintenance scripts. Run these commands as `root` on the backend host:
 
 ```bash
