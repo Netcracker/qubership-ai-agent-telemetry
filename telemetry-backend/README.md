@@ -143,8 +143,8 @@ issuing CA in the recovery host's trust store before restoring.
 `grafana-plugins-init` runs the image in `GRAFANA_PLUGINS_INIT_IMAGE`, by default
 `ghcr.io/netcracker/qubership-grafana-plugins-init` pinned by tag and digest in `docker-compose.yml`. The initializer
 updates the VictoriaLogs datasource in the `grafana-plugins` volume, which Grafana mounts read-only. When the image
-reference changes, Compose recreates Grafana and waits for the initializer to finish before starting it. Compose 2.16 can also recreate
-Grafana when you repeat `docker compose up -d` with the same image reference.
+reference changes, Compose recreates Grafana and waits for the initializer to finish before starting it.
+Compose 2.16 can also recreate Grafana when you repeat `docker compose up -d` with the same image reference.
 
 When the host cannot reach `ghcr.io`, set `GRAFANA_PLUGINS_INIT_IMAGE` to a mirror of the same image in a registry it
 can reach. Pin the digest, so every update stages the same plugin:
