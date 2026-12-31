@@ -322,14 +322,15 @@ EOF
 
   cleanup_restore_portability_sandbox "$sandbox" "$project"
   trap - EXIT HUP INT TERM
-  run_restore_portability_one_shot_case
+  run_restore_portability_one_shot_case external
+  run_restore_portability_one_shot_case inside-release
   printf '%s\n' 'PASS: maintenance cross-host restore portability contract'
 }
 
 # Restores a release that runs Grafana from a registry image and installs its plugins with the one-shot service.
 run_restore_portability_one_shot_case() {
-  local sandbox backup_root backup_dir source_dir release_dir project registry_id
-  local cert_dir invalid_backup https_address response running_id service state
+  local tls_location=$1 sandbox backup_root backup_dir source_dir release_dir project registry_id
+  local cert_dir invalid_backup https_address response running_id service state ad_hoc_container
   local -a containers maintenance_env
 
   sandbox=$(mktemp -d /tmp/telemetry-restore-one-shot.XXXXXX)
@@ -351,6 +352,9 @@ run_restore_portability_one_shot_case() {
     TELEMETRY_TEST_STABILITY_SECONDS=0
   )
   cert_dir=$sandbox/external-certs
+  if [ "$tls_location" = inside-release ]; then
+    cert_dir=$source_dir/'issued[private]'
+  fi
   install -d -m 700 "$cert_dir/nested"
   openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
     -out "$cert_dir/nested/server certificate.crt" -keyout "$cert_dir/server.key" 2>"$sandbox/openssl.log" ||
@@ -400,12 +404,22 @@ volumes:
 EOF
   printf 'unrelated TLS file\n' >"$cert_dir/unrelated.pem"
   docker compose -p "$project" -f "$source_dir/docker-compose.yml" up -d
+  docker compose -p "$project" -f "$source_dir/docker-compose.yml" run -T --no-deps \
+    --entrypoint /bin/true grafana-plugins-init
+  ad_hoc_container=$(docker ps -aq --filter "label=com.docker.compose.project=$project" \
+    --filter 'label=com.docker.compose.oneoff=True')
+  [ -n "$ad_hoc_container" ] || fail 'the fixture must leave a stopped ad hoc initializer'
   registry_id=$(docker image inspect --format '{{.Id}}' alpine:3.20)
   env "${maintenance_env[@]}" "$backup_script" --target-label external-tls
   backup_dir=$(single_completed_backup "$backup_root")
   (cd "$backup_dir" && sha256sum -c SHA256SUMS >/dev/null) ||
     fail 'the published TLS backup did not pass checksum verification'
   [ -d "$backup_dir/caddy-tls" ] || fail 'the published backup omitted the Caddy TLS pair'
+  tar -tzf "$backup_dir/telemetry-backend-source.tar.gz" >"$sandbox/source-members"
+  grep -Fx './Caddyfile' "$sandbox/source-members" >/dev/null || fail 'backup omitted the release Caddyfile'
+  if grep -F 'issued[private]/' "$sandbox/source-members" >/dev/null; then
+    fail 'the source archive contains the private certificate directory'
+  fi
   [ "$(stat -c '%a' "$backup_dir/caddy-tls")" = 700 ] &&
     [ "$(stat -c '%a' "$backup_dir/caddy-tls/certificate.pem")" = 600 ] &&
     [ "$(stat -c '%a' "$backup_dir/caddy-tls/key.pem")" = 600 ] ||
@@ -424,6 +438,7 @@ EOF
     fail 'backup published an archive with a mismatched TLS pair'
   [ -n "$(docker compose -p "$project" -f "$source_dir/docker-compose.yml" ps -q --status running caddy)" ] ||
     fail 'a rejected TLS pair interrupted the running Caddy service'
+  docker rm "$ad_hoc_container" >/dev/null
   docker compose -p "$project" -f "$source_dir/docker-compose.yml" down -v
   mv "$cert_dir" "$sandbox/source-certs-unavailable"
   invalid_backup=$sandbox/invalid-tls-backup
@@ -1490,6 +1505,9 @@ run_cli_suite() {
         if [ "$1" = tag ] || [ "$1" = pull ] || [ "$1" = rm ]; then
           return 0
         fi
+        if [ "$1" = run ] && [ "${5:-}" = -r ]; then
+          return 0
+        fi
         if [ "$1" = run ] && [ "${5:-}" = -er ]; then
           json_count=$(<"$preoffline_root/json-count")
           json_count=$((json_count + 1))
@@ -1652,7 +1670,13 @@ if [ "$1" = compose ]; then
   done
   case " $* " in
     *' config --quiet '*) exit 0 ;;
-    *' config --services '*) printf '%s\n' caddy collector grafana victorialogs victoriametrics; exit 0 ;;
+    *' config --services '*)
+      printf '%s\n' caddy collector grafana victorialogs victoriametrics
+      if [ "${TELEMETRY_TEST_ACTIVATION_ONE_SHOT:-}" = 1 ]; then
+        printf '%s\n' grafana-plugins-init
+      fi
+      exit 0
+      ;;
     *' config --environment '*)
       printf '%s\n' 'SITE_ADDRESS=localhost' 'HTTPS_PORT=8443' 'INGEST_TOKEN=activation-token' \
         'DASHBOARD_AUTH_USER=activation-viewer'
@@ -1676,10 +1700,14 @@ if [ "$1" = ps ]; then
 fi
 if [ "$1" = inspect ]; then
   container=${!#}
-  service=${container##*-}
-  release=${container%-$service}
+  release=${container%%-*}
+  service=${container#*-}
   case " $* " in
     *'{{.Image}}'*) fixture_image_id "$release" "$service" ;;
+    *'{{.State.ExitCode}}'*)
+      [ "$service" = grafana-plugins-init ] || exit 1
+      printf '%s\n' 'exited 0'
+      ;;
     *) printf '%s\n' 'running none' ;;
   esac
   exit 0
@@ -1880,6 +1908,41 @@ EOF
     ' "$update_script"
   ) || fail 'activation did not commit the target after its strict health gate'
   cp "$backend_root/target/.deployment-success" "$sandbox/deployment-success.valid"
+
+  (
+    export PATH="$docker_dir:$PATH" TELEMETRY_MAINTENANCE_TEST_MODE=1
+    export TELEMETRY_TEST_BACKEND_ROOT="$backend_root" TELEMETRY_TEST_PROJECT_NAME="$project"
+    export TELEMETRY_TEST_COMMAND_LOG="$command_log" TELEMETRY_TEST_STATE="$state"
+    export TELEMETRY_TEST_SKIP_REMOTE_PROBES=1 TELEMETRY_TEST_STABILITY_SECONDS=0
+    export TELEMETRY_TEST_ACTIVATION_ONE_SHOT=1 backend_root backup_path
+    bash -c '
+      TELEMETRY_SOURCE_ONLY=1 source "$0"
+      maintenance_init
+      rm -f "$backend_root/target/.deployment-success"
+      replace_latest previous
+      entries=("FORMAT_VERSION=1" "TRANSACTION_ID=activation-one-shot" "OPERATION=update"
+        "PHASE=activation-prepared" "PREVIOUS_RELEASE=previous" "TARGET_RELEASE=target" "BACKUP_PATH=$backup_path")
+      for service in caddy collector grafana victorialogs victoriametrics; do
+        entries+=("PREVIOUS_IMAGE_${service^^}=$(fixture_image_id previous "$service")")
+        entries+=("TARGET_IMAGE_${service^^}=$(fixture_image_id target "$service")")
+      done
+      previous_init=$(fixture_image_id previous grafana-plugins-init)
+      wrong_init=$(fixture_image_id wrong grafana-plugins-init)
+      write_transaction "${entries[@]}" "PREVIOUS_IMAGE_GRAFANA_PLUGINS_INIT=$wrong_init" \
+        "TARGET_IMAGE_GRAFANA_PLUGINS_INIT=$wrong_init"
+      if output=$(activate_transaction 2>&1); then exit 1; fi
+      [[ $output == *"unexpected image ID: grafana-plugins-init"* ]] || exit 1
+      [ ! -e "$backend_root/target/.deployment-success" ] || exit 1
+      if output=$(rollback_transaction 2>&1); then exit 1; fi
+      [[ $output == *"unexpected image ID: grafana-plugins-init"* ]] || exit 1
+      [ -f "$TRANSACTION_FILE" ] && [ -d "$backup_path" ] || exit 1
+
+      write_transaction "${entries[@]}" "PREVIOUS_IMAGE_GRAFANA_PLUGINS_INIT=$previous_init" \
+        "TARGET_IMAGE_GRAFANA_PLUGINS_INIT=$wrong_init"
+      rollback_transaction
+      [ "$(readlink "$backend_root/latest")" = previous ] && [ ! -e "$TRANSACTION_FILE" ]
+    ' "$update_script"
+  ) || fail 'activation and rollback must verify the six-service initializer image ID'
 
   committed_failures=0
   for committed_case in raw-link transaction-id target-image; do

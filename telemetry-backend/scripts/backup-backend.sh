@@ -409,6 +409,17 @@ release_backend_services() {
   canonical_backend_services "${listed[@]}"
 }
 
+list_backend_service_containers() {
+  local list_flag=$1 service=$2
+  local -a filters=(--filter "label=com.docker.compose.project=$PROJECT_NAME" \
+    --filter "label=com.docker.compose.service=$service")
+
+  if is_one_shot_service "$service"; then
+    filters+=(--filter "label=com.docker.compose.oneoff=False")
+  fi
+  docker ps "$list_flag" "${filters[@]}"
+}
+
 # Prints the single container that holds a service's image identity. A long-running service counts only while it
 # runs; the one-shot service counts only after it exited with status 0.
 service_identity_container() {
@@ -416,11 +427,9 @@ service_identity_container() {
   local -a containers=()
 
   if is_one_shot_service "$service"; then
-    container_output=$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT_NAME" \
-      --filter "label=com.docker.compose.service=$service") || return 1
+    container_output=$(list_backend_service_containers -aq "$service") || return 1
   else
-    container_output=$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT_NAME" \
-      --filter "label=com.docker.compose.service=$service") || return 1
+    container_output=$(list_backend_service_containers -q "$service") || return 1
   fi
   while IFS= read -r container; do
     [ -z "$container" ] || containers+=("$container")
@@ -776,8 +785,7 @@ strict_health_gate() {
   while [ "$attempt" -lt "$max_attempts" ]; do
     healthy=1
     for service in "${expected[@]}"; do
-      container_output=$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT_NAME" \
-        --filter "label=com.docker.compose.service=$service") || return 1
+      container_output=$(list_backend_service_containers -aq "$service") || return 1
       containers=()
       while IFS= read -r container; do
         [ -z "$container" ] || containers+=("$container")
@@ -824,8 +832,7 @@ strict_health_gate() {
   fi
   sleep "$stability_seconds"
   for service in "${expected[@]}"; do
-    container_output=$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT_NAME" \
-      --filter "label=com.docker.compose.service=$service") || return 1
+    container_output=$(list_backend_service_containers -aq "$service") || return 1
     containers=()
     while IFS= read -r container; do
       [ -z "$container" ] || containers+=("$container")
@@ -1371,10 +1378,30 @@ CADDYFILE
 
 archive_source() {
   local backup_work_dir=$1 release_dir=${2:-$BACKEND_ROOT} member_list grep_status
+  local cert_source canonical_release
+  local -a cert_exclude=()
 
+  # Use the project-side path. Docker can translate bind sources before storing them in the container.
+  cert_source=$(compose "$release_dir" config --format json |
+    docker run --rm -i "$JSON_IMAGE" -r '
+      .services.caddy.volumes[]? | select(.type == "bind" and .target == "/etc/caddy/certs") | .source
+    ') || return 1
+  if [ -n "$cert_source" ]; then
+    cert_source=$(realpath -m -- "$cert_source") || return 1
+    canonical_release=$(realpath -e -- "$release_dir") || return 1
+    case "$cert_source" in
+      "$canonical_release")
+        maintenance_error 'the Caddy certificate mount must not contain the whole release'
+        return 1
+        ;;
+      "$canonical_release"/*)
+        cert_exclude=(--no-wildcards "--exclude=./${cert_source#"$canonical_release"/}")
+        ;;
+    esac
+  fi
   tar -C "$release_dir" -czf "$backup_work_dir/telemetry-backend-source.tar.gz" \
     --exclude=.env --exclude=./.env --exclude=.maintenance-transaction --exclude=./.maintenance-transaction \
-    --exclude=./certs --exclude='*.incomplete' . || return 1
+    --exclude=./certs --exclude='*.incomplete' ${cert_exclude[@]+"${cert_exclude[@]}"} . || return 1
   member_list=$(mktemp "$backup_work_dir/.source-members.XXXXXX") || return 1
   tar -tzf "$backup_work_dir/telemetry-backend-source.tar.gz" >"$member_list" || {
     rm -f -- "$member_list" || maintenance_error "cannot remove source archive member list: $member_list"
@@ -1640,30 +1667,22 @@ rm -f -- "$temporary_link"
 ln -s -- "$release_id" "$temporary_link"
 mv -Tf -- "$temporary_link" "$BACKEND_ROOT/latest"
 sync -f "$BACKEND_ROOT"
+# Reuse the shipped maintenance health implementation so update and disaster recovery cannot drift.
+# shellcheck disable=SC1091
+TELEMETRY_SOURCE_ONLY=1 source "$BACKUP_DIR/backup-backend.sh"
 restore_compose up -d --no-build --pull never
 for service in "${expected_services[@]}"; do
-  if [ "$service" = grafana-plugins-init ]; then
-    # The one-shot service has exited by the time Compose starts Grafana.
-    mapfile -t containers < <(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT_NAME" \
-      --filter "label=com.docker.compose.service=$service")
-  else
-    mapfile -t containers < <(docker ps -q --filter "label=com.docker.compose.project=$PROJECT_NAME" \
-      --filter "label=com.docker.compose.service=$service")
-  fi
-  [ "${#containers[@]}" -eq 1 ] || {
+  container=$(service_identity_container "$service") || {
     restore_error "restored service mapping is missing or ambiguous: $service"
     exit 1
   }
-  running_image=$(docker inspect --format '{{.Image}}' "${containers[0]}") || exit 1
+  running_image=$(docker inspect --format '{{.Image}}' "$container") || exit 1
   [ "$running_image" = "${runtime_image_ids[$service]}" ] || {
     restore_error "restored service image identity differs from the prepared image: $service"
     exit 1
   }
 done
 
-# Reuse the shipped maintenance health implementation so update and disaster recovery cannot drift.
-# shellcheck disable=SC1091
-TELEMETRY_SOURCE_ONLY=1 source "$BACKUP_DIR/backup-backend.sh"
 BACKUP_ROOT=$BACKUP_DIR
 LOCK_FILE="$BACKEND_ROOT/.restore-maintenance.lock"
 COMPOSE_FILE="$RELEASE_DIR/docker-compose.yml"
@@ -1697,8 +1716,7 @@ write_restore_instructions() {
   cat >"$backup_work_dir/RESTORE.md" <<'EOF'
 # Restore the telemetry backend
 
-Install Docker Engine and Docker Compose v2.17 or later on the recovery host. Run `docker compose version` to verify
-that the Compose plugin meets the minimum. Registry access is required because the backup does not include Docker
+Install Docker Engine and Docker Compose v2 on the recovery host. Run `docker compose version` before restoring. Registry access is required because the backup does not include Docker
 images. Set `BACKUP_DIR` to this backup directory and set `RELEASE_DIR` to a new immutable release directory.
 The checksums cover a separate copy of the maintenance library, so recovery does not depend on the archived
 release containing that script. The checked restore helper uses the manifest for every volume identity, requires the
@@ -1782,8 +1800,7 @@ assert_backend_service_containers_absent() {
   services_output=$(release_backend_services compose "$release_dir") || return 1
   mapfile -t services <<<"$services_output"
   for service in "${services[@]}"; do
-    container_output=$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT_NAME" \
-      --filter "label=com.docker.compose.service=$service") || {
+    container_output=$(list_backend_service_containers -aq "$service") || {
       maintenance_error "cannot verify the stopped backend service: $service"
       return 1
     }
@@ -1800,8 +1817,7 @@ capture_running_image_entries() {
   local -a containers
 
   for service in caddy collector grafana victorialogs victoriametrics; do
-    container_output=$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT_NAME" \
-      --filter "label=com.docker.compose.service=$service") || return 1
+    container_output=$(list_backend_service_containers -q "$service") || return 1
     containers=()
     while IFS= read -r container; do
       [ -z "$container" ] || containers+=("$container")
