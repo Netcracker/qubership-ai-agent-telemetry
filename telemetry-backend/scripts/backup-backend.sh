@@ -410,12 +410,12 @@ release_backend_services() {
 }
 
 list_backend_service_containers() {
-  local list_flag=$1 service=$2
+  local list_flag=$1 service=$2 one_off=${3:-False}
   local -a filters=(--filter "label=com.docker.compose.project=$PROJECT_NAME" \
     --filter "label=com.docker.compose.service=$service")
 
   if is_one_shot_service "$service"; then
-    filters+=(--filter "label=com.docker.compose.oneoff=False")
+    filters+=(--filter "label=com.docker.compose.oneoff=$one_off")
   fi
   docker ps "$list_flag" "${filters[@]}"
 }
@@ -639,6 +639,17 @@ metric_sample_is_fresh() {
   [ "$raw_sample_timestamp" -ge "$window_start" ] && [ "$raw_sample_timestamp" -le "$window_end" ]
 }
 
+health_probe_environment() {
+  compose "$1" config --format json |
+    docker run --rm --pull never --network none -i "$JSON_IMAGE" -r '
+      .services.caddy |
+      (.environment | to_entries[] | select(.key == "SITE_ADDRESS" or .key == "INGEST_TOKEN" or
+        .key == "DASHBOARD_AUTH_USER") | "\(.key)=\(.value // "")"),
+      ([.ports[] | select(.target == 443 and .protocol == "tcp" and .published != null) | .published] |
+        unique[] | "HTTPS_PORT=\(.)")
+    '
+}
+
 run_telemetry_health_probes() (
   local release_dir=$1 transaction_id=$2 environment_file site_address https_port ingest_token dashboard_user network
   local probe_id probe_value probe_started_at probe_observed_at probe_output ca_path attempt max_attempts=${3:-12}
@@ -650,7 +661,7 @@ run_telemetry_health_probes() (
   environment_file=$(mktemp "$BACKEND_ROOT/.health-environment.XXXXXX") || exit 1
   trap 'rm -f -- "$environment_file"' EXIT
   chmod 600 "$environment_file" || exit 1
-  compose "$release_dir" config --environment >"$environment_file" || exit 1
+  health_probe_environment "$release_dir" >"$environment_file" || exit 1
   site_address=$(compose_environment_value "$environment_file" SITE_ADDRESS) || exit 1
   https_port=$(compose_environment_value "$environment_file" HTTPS_PORT) || exit 1
   ingest_token=$(compose_environment_value "$environment_file" INGEST_TOKEN) || exit 1
@@ -1526,6 +1537,9 @@ sha256sum -c SHA256SUMS
   restore_error 'verified backup maintenance library is missing or unsafe'
   exit 1
 }
+# Reuse the shipped maintenance health implementation so update and disaster recovery cannot drift.
+# shellcheck disable=SC1091
+TELEMETRY_SOURCE_ONLY=1 source "$BACKUP_DIR/backup-backend.sh"
 PROJECT_NAME=$(sed -n 's/^PROJECT_NAME=//p' manifest.txt)
 [[ $PROJECT_NAME =~ ^[a-zA-Z0-9_-]+$ ]] || {
   restore_error 'manifest contains an invalid Compose project name'
@@ -1632,6 +1646,7 @@ if [ "$grafana_build" -eq 1 ]; then
   runtime_image_ids[grafana]=$(docker image inspect --format '{{.Id}}' "${image_references[grafana]}") || exit 1
 fi
 docker image inspect "$RESTORE_HELPER_IMAGE" >/dev/null 2>&1 || docker pull "$RESTORE_HELPER_IMAGE"
+docker image inspect "$JSON_IMAGE" >/dev/null 2>&1 || docker pull "$JSON_IMAGE"
 
 volume_count=0
 while IFS='|' read -r logical actual archive; do
@@ -1667,9 +1682,6 @@ rm -f -- "$temporary_link"
 ln -s -- "$release_id" "$temporary_link"
 mv -Tf -- "$temporary_link" "$BACKEND_ROOT/latest"
 sync -f "$BACKEND_ROOT"
-# Reuse the shipped maintenance health implementation so update and disaster recovery cannot drift.
-# shellcheck disable=SC1091
-TELEMETRY_SOURCE_ONLY=1 source "$BACKUP_DIR/backup-backend.sh"
 restore_compose up -d --no-build --pull never
 for service in "${expected_services[@]}"; do
   container=$(service_identity_container "$service") || {
@@ -1794,7 +1806,7 @@ restart_original_stack() {
 }
 
 assert_backend_service_containers_absent() {
-  local release_dir=$1 service container_output services_output
+  local release_dir=$1 service container_output services_output running_ad_hoc
   local -a services
 
   services_output=$(release_backend_services compose "$release_dir") || return 1
@@ -1804,6 +1816,13 @@ assert_backend_service_containers_absent() {
       maintenance_error "cannot verify the stopped backend service: $service"
       return 1
     }
+    if is_one_shot_service "$service"; then
+      running_ad_hoc=$(list_backend_service_containers -q "$service" True) || return 1
+      [ -z "$running_ad_hoc" ] || {
+        maintenance_error "an ad hoc initializer is still running after shutdown: $service"
+        return 1
+      }
+    fi
     [ -z "$container_output" ] || {
       maintenance_error "Compose left a backend service container after shutdown: $service"
       return 1

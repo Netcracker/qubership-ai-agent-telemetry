@@ -330,7 +330,7 @@ EOF
 # Restores a release that runs Grafana from a registry image and installs its plugins with the one-shot service.
 run_restore_portability_one_shot_case() {
   local tls_location=$1 sandbox backup_root backup_dir source_dir release_dir project registry_id
-  local cert_dir invalid_backup https_address response running_id service state ad_hoc_container
+  local cert_dir invalid_backup https_address response running_id service state ad_hoc_container live_ad_hoc
   local -a containers maintenance_env
 
   sandbox=$(mktemp -d /tmp/telemetry-restore-one-shot.XXXXXX)
@@ -389,6 +389,7 @@ services:
     image: alpine:3.20
     command: ["sh", "-c", "printf installed >/plugins/sentinel"]
     restart: "no"
+    network_mode: none
     volumes: [grafana-plugins:/plugins]
   grafana:
     image: alpine:3.20
@@ -428,6 +429,15 @@ EOF
     cmp -s "$backup_dir/caddy-tls/key.pem" "$cert_dir/server.key" &&
     [ ! -e "$backup_dir/caddy-tls/unrelated.pem" ] ||
     fail 'backup did not capture exactly the configured TLS pair'
+  if [ "$tls_location" = external ]; then
+    live_ad_hoc=$(docker compose -p "$project" -f "$source_dir/docker-compose.yml" run -d --no-deps \
+      --entrypoint /bin/sleep grafana-plugins-init 300)
+    assert_fails_with 'an ad hoc initializer is still running after shutdown' \
+      env "${maintenance_env[@]}" "$backup_script" --target-label active-initializer
+    [ "$(single_completed_backup "$backup_root")" = "$backup_dir" ] ||
+      fail 'backup published an archive while an ad hoc initializer was running'
+    docker rm -f "$live_ad_hoc" >/dev/null
+  fi
   # Caddy can keep serving its loaded pair while a renewal replaces one mounted file.
   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$cert_dir/replacement.key" \
     2>"$sandbox/openssl.log" || fail 'could not generate a mismatched fixture key'
@@ -441,6 +451,8 @@ EOF
   docker rm "$ad_hoc_container" >/dev/null
   docker compose -p "$project" -f "$source_dir/docker-compose.yml" down -v
   mv "$cert_dir" "$sandbox/source-certs-unavailable"
+  docker create --label "com.docker.compose.project=$project" --label com.docker.compose.service=grafana-plugins-init \
+    --label com.docker.compose.oneoff=True alpine:3.20 true >/dev/null
   invalid_backup=$sandbox/invalid-tls-backup
   cp -a "$backup_dir" "$invalid_backup"
   printf 'corrupted fixture\n' >>"$invalid_backup/caddy-tls/key.pem"
@@ -468,7 +480,7 @@ EOF
     [ "$running_id" = "$registry_id" ] || fail "one-shot portability restore changed registry image identity: $service"
   done
   mapfile -t containers < <(docker ps -aq --filter "label=com.docker.compose.project=$project" \
-    --filter 'label=com.docker.compose.service=grafana-plugins-init')
+    --filter 'label=com.docker.compose.service=grafana-plugins-init' --filter 'label=com.docker.compose.oneoff=False')
   [ "${#containers[@]}" -eq 1 ] || fail 'one-shot portability restore did not run the plugin service once'
   state=$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}} {{.Image}}' "${containers[0]}")
   [ "$state" = "exited 0 $registry_id" ] || fail "one-shot plugin service did not complete with its image: $state"
@@ -1677,11 +1689,7 @@ if [ "$1" = compose ]; then
       fi
       exit 0
       ;;
-    *' config --environment '*)
-      printf '%s\n' 'SITE_ADDRESS=localhost' 'HTTPS_PORT=8443' 'INGEST_TOKEN=activation-token' \
-        'DASHBOARD_AUTH_USER=activation-viewer'
-      exit 0
-      ;;
+    *' config --format json '*) printf '%s\n' '{"services":{}}'; exit 0 ;;
     *' down '*) printf '%s\n' COMPOSE_DOWN >>"$TELEMETRY_TEST_COMMAND_LOG"; exit 0 ;;
     *' up -d --no-build --pull never '*) basename "$release_dir" >"$TELEMETRY_TEST_STATE"; exit 0 ;;
   esac
@@ -1718,6 +1726,12 @@ if [ "$1" = network ] && [ "$2" = ls ]; then
 fi
 if [ "$1" = run ]; then
   case " $* " in
+    *'ghcr.io/jqlang/jq:'*)
+      cat >/dev/null
+      printf '%s\n' 'SITE_ADDRESS=localhost' 'HTTPS_PORT=8443' 'INGEST_TOKEN=activation-token' \
+        'DASHBOARD_AUTH_USER=activation-viewer'
+      exit 0
+      ;;
     *'io.qubership.ai-agent-telemetry.maintenance.role=health'*)
       if [ "${TELEMETRY_TEST_HELPER_UNAVAILABLE:-}" = 1 ]; then
         case " $* " in *' --pull never '*) exit 1 ;; *) exit 0 ;; esac
